@@ -91,7 +91,9 @@ async function rebaseStep(worktreeDir: string, ...args: string[]): Promise<void>
     ? `\n${marks.join('\n')}`
     : ''
   throw new PausedError(
-    `git rebase stopped on a conflict ${where} — edit these files, then run the same command again (it stages and completes the rebase for you):\n${list}${tail}`,
+    `git rebase stopped on a conflict ${where} — the rebase is the merge, so edit these files `
+    + `instead of merging the target in yourself, then run the same command again (it stages and `
+    + `completes the rebase for you):\n${list}${tail}`,
   )
 }
 

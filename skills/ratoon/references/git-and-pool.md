@@ -42,4 +42,6 @@ Slots left in the old in-repo pool by ratoon 0.3.x are invisible to a newer CLI.
 has the recovery steps.
 
 A conflict pauses `finish` with exit 2. Edit the named files, remove the `<<<<<<<` markers, then
-run the *same command again* — it stages the files and completes the rebase.
+run the *same command again* — it stages the files and completes the rebase. Do not merge the target
+into the branch first: the rebase is that merge, so resolving in place is the same merge without a
+throwaway commit. A merge you already made still lands — the squash folds it in — but it buys nothing.
