@@ -1,26 +1,28 @@
 /** Files `ratoon init` writes into a repository. Kept apart from the command so the CLI stays readable. */
 
 export const HOOKS = `import type { Plugin } from './types.ts'
-import { taskNotes } from './plugins/task-notes.ts'
 
 /**
  * Project hooks — one ordered plugin array. \`ratoon start\` and \`ratoon finish\` are separate
  * processes, so each lifecycle runs its own pass over the array, in array order.
  *
- * \`taskNotes()\` writes a short \`TASK.md\` handoff sheet under the pool's \`.state/\` for whoever
- * picks the slot up next; it cannot touch the repository. \`npmInstall()\` runs a package manager, so
- * it stays opt-in. To enable it, add its import next to \`taskNotes\` and replace the array below:
+ * An empty array is a complete answer: the repository is then a plain worktree pool — allocate,
+ * branch, clean, squash, rebase, merge, park. \`.ratoon/plugins/\` holds starter examples to copy
+ * from or import; two are commonly added: \`npmInstall()\`, because it installs dependencies in a
+ * cold slot and skips a warm one, and \`copyLocalFiles()\`, which carries machine-specific files
+ * like \`.env.local\` into every slot. To enable something, add its import and put the call in the
+ * array:
  *
+ *   import { copyLocalFiles } from './plugins/copy-local-files.ts'
  *   import { npmInstall } from './plugins/npm-install.ts'
- *   export default [taskNotes(), npmInstall()] satisfies Plugin[]
- *
- * The starter taskNotes plugin also provides ratoon task list, which adds a NOTES column with
- * every slot's sheet path to the ratoon list table. Remove it from the array below and both the
- * sheet and the command go.
+ *   export default [
+ *     npmInstall(),
+ *     copyLocalFiles({ files: ['.env.local'] }),
+ *   ] satisfies Plugin[]
  *
  * The workflow rules live in the ratoon skill, not in this file.
  */
-export default [taskNotes()] satisfies Plugin[]
+export default [] satisfies Plugin[]
 `
 
 /**

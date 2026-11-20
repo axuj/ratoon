@@ -1,9 +1,11 @@
 import type { NpmInstallOptions } from '../src/plugins/npm-install.ts'
 import type { HookContext } from '../src/types.ts'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyLocalFiles } from '../src/plugins/copy-local-files.ts'
 import { npmInstall } from '../src/plugins/npm-install.ts'
 import { defaultManagers, detectManager, statePath } from '../src/plugins/shared.ts'
 import { taskNotes } from '../src/plugins/task-notes.ts'
@@ -171,6 +173,63 @@ describe('statePath', () => {
   it('points under .state, never inside the worktree', () => {
     const file = statePath(ctx(), 'dev.log')
     expect(file).toBe(path.join(rootDir, '.state', 'slot-0', 'dev.log'))
+  })
+})
+
+describe('copyLocalFiles', () => {
+  const relative = '.env.local'
+
+  // the plugin writes into a worktree, so the fixture needs a real one: `check-ignore` answers
+  // from the clone's exclude, which every worktree of the repository shares
+  beforeEach(() => {
+    execFileSync('git', ['-C', slotDir, 'init', '-q'], { stdio: 'ignore' })
+    writeFileSync(path.join(slotDir, '.git', 'info', 'exclude'), `${relative}\n`)
+    mkdirSync(path.join(tmp, 'repo'), { recursive: true })
+  })
+
+  it('copies an ignored file out of the main working tree', async () => {
+    writeFileSync(path.join(tmp, 'repo', relative), 'SECRET=1\n')
+
+    await copyLocalFiles({
+      files: [relative],
+    }).onStart?.(ctx())
+
+    expect(readFileSync(path.join(slotDir, relative), 'utf8')).toBe('SECRET=1\n')
+  })
+
+  it('refreshes the slot copy from the main working tree on every start', async () => {
+    const source = path.join(tmp, 'repo', relative)
+    const dest = path.join(slotDir, relative)
+    const plugin = copyLocalFiles({
+      files: [relative],
+    })
+
+    writeFileSync(source, 'first\n')
+    await plugin.onStart?.(ctx())
+    writeFileSync(source, 'second\n')
+    await plugin.onStart?.(ctx())
+
+    expect(readFileSync(dest, 'utf8')).toBe('second\n')
+  })
+
+  it('leaves a file the project does not ignore alone, and says why', async () => {
+    writeFileSync(path.join(tmp, 'repo', 'notes.txt'), 'x\n')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await copyLocalFiles({
+      files: ['notes.txt'],
+    }).onStart?.(ctx())
+
+    expect(existsSync(path.join(slotDir, 'notes.txt'))).toBe(false)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not gitignored'))
+  })
+
+  it('skips a source that is not there', async () => {
+    await copyLocalFiles({
+      files: ['missing.env'],
+    }).onStart?.(ctx())
+
+    expect(existsSync(path.join(slotDir, 'missing.env'))).toBe(false)
   })
 })
 

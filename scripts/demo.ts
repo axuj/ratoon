@@ -95,8 +95,8 @@ function isDemoRepo(dir: string): boolean {
 }
 
 /**
- * The demo is a workbench, not `init`: it explicitly enables the starter plugins and a build
- * plugin so one run exercises install, task notes and build.
+ * The demo is a workbench, not `init`: it explicitly enables the starter plugin and a build
+ * plugin so one run exercises install and build.
  */
 function writeDemoHooks(dir: string): void {
   const hooks = `import type { Plugin } from './types.ts'
@@ -104,11 +104,9 @@ import { execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { npmInstall } from './plugins/npm-install.ts'
-import { taskNotes } from './plugins/task-notes.ts'
 
 export default [
   npmInstall(),
-  taskNotes(),
   {
     name: 'build',
     onStart({ slotDir }) {

@@ -7,6 +7,7 @@ import { exec } from './shell.ts'
 import { HOOKS, PACKAGE_JSON, TSCONFIG } from './templates.ts'
 
 const PLUGIN_FILES = [
+  'copy-local-files.ts',
   'npm-install.ts',
   'shared.ts',
   'task-notes.ts',
@@ -226,7 +227,7 @@ export async function runInit(): Promise<void> {
 Done. Everything here is optional — \`ratoon start\` already works in this repository.
 
 Next steps:
-  1. edit .ratoon/hooks.ts — starter plugins live in .ratoon/plugins/ (taskNotes is on; npmInstall is opt-in)
+  1. edit .ratoon/hooks.ts — starter plugins live in .ratoon/plugins/ (npmInstall and copyLocalFiles are opt-in)
   2. ratoon start <task>            # pool: ${pool}
   3. npx skills add axuj/ratoon --skill ratoon -g   # global: a slot is a separate worktree
 

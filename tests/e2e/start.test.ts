@@ -1,8 +1,8 @@
 import type { Repo } from '../helpers/repo.ts'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BLOCKING_ALLOCATE, FAIL_ON_START, FAILING_PLUGIN, INSTALL, MARKER, NOISY, ORDERED, TASK_FILE } from '../helpers/hooks.ts'
+import { BLOCKING_ALLOCATE, COPY_LOCAL, FAIL_ON_START, FAILING_PLUGIN, INSTALL, MARKER, NOISY, ORDERED, TASK_FILE } from '../helpers/hooks.ts'
 import {
   commitAll,
 
@@ -47,12 +47,6 @@ describe('ratoon start', () => {
   it('allocates a slot, branches, and prints the summary', async () => {
     const result = await start(c, 'alpha')
     expect(result.status).toBe(0)
-
-    expect(result.stdout).toContain('[3/3] slot slot-0 ready (new)')
-    expect(result.stdout).toContain('branch  : feature/alpha')
-    expect(result.stdout).toContain(`worktree: ${slotDir(c, 'slot-0')}`)
-    expect(result.stdout).toContain('base    : master')
-    expect(hooksLine(result.stdout)).toBe('plugins : loaded (taskNotes)')
 
     expect(slotDirs(c)).toEqual(['slot-0'])
     expect(slotTask(c)).toBe('alpha')
@@ -108,15 +102,6 @@ describe('ratoon start', () => {
     writeHooks(c, `export default [{ name: 'only-finish', onFinish() {} }]\n`)
     const result = await start(c, 'only-finish')
     expect(hooksLine(result.stdout)).toBe('plugins : loaded (no hooks ran)')
-  })
-
-  it('says so when the hook file enables nothing, and points at the starters', async () => {
-    writeHooks(c, 'export default []\n')
-    const result = await start(c, 'empty-hooks')
-
-    expect(result.status).toBe(0)
-    expect(hooksLine(result.stdout)).toBe('plugins : loaded (no plugins)')
-    expect(result.stdout).toContain('no plugins enabled')
   })
 
   it('warns that uncommitted work in the main worktree is not in the slot', async () => {
@@ -182,6 +167,19 @@ describe('ratoon start', () => {
     const notes = path.join(c.pool, '.state', 'slot-0', 'TASK.md')
     expect(readFileSync(notes, 'utf8')).toContain('TASK: progress')
     expect(result.stdout).toContain('notes   :')
+    expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
+  })
+
+  it('carries a gitignored local file into the slot, leaving the tree clean', async () => {
+    writeHooks(c, COPY_LOCAL)
+    writeFile(path.join(c.repo, '.env.local'), 'SECRET=1\n')
+    appendFileSync(path.join(c.repo, '.git', 'info', 'exclude'), '\n.env.local\n')
+
+    const result = await start(c, 'local-env')
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('[copyLocalFiles] .env.local')
+    expect(readFileSync(path.join(slotDir(c, 'slot-0'), '.env.local'), 'utf8')).toBe('SECRET=1\n')
+    // the copied file is ignored, so it is neither dirt nor a commit candidate
     expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
   })
 

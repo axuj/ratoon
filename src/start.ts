@@ -187,10 +187,6 @@ export async function runStart(opts: StartOptions, task: string): Promise<void> 
       `  branch  : ${branch}\n  worktree: ${slotDir}\n  base    : ${base} @ ${baseSha.slice(0, 7)}\n`
       + `  plugins : ${describeHooks(hooks.present, ranHooks, hooks.count)}\n`,
     )
-    // The most common first-run surprise: an empty hooks array installs nothing and the slot looks
-    // broken. Say so once here, where the consequence shows up.
-    if (hooks.present && hooks.count === 0)
-      console.log('  hint    : no plugins enabled — starters live in .ratoon/plugins/\n')
   }
   catch (err) {
     try {

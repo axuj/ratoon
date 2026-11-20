@@ -23,8 +23,8 @@ Recovery, in order:
    A slot listed as `(detached HEAD)` is parked and needs nothing.
 2. Land or throw away each busy one: `feature/<task>` merged by hand, or the 0.3.x CLI reinstalled
    temporarily for `ratoon finish <task> -m "…"`.
-3. Copy out anything worth keeping from `.ratoon/worktrees/.state/` — `TASK.md` handoff sheets and
-   install fingerprints. They do not survive the cleanup.
+3. Copy out anything worth keeping from `.ratoon/worktrees/.state/` — notes and install
+   fingerprints. They do not survive the cleanup.
 4. `git worktree prune`, then delete the empty pool: `rm -rf .ratoon/worktrees`.
 5. The next `start` creates the pool outside the project.
 

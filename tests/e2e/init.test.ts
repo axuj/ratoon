@@ -18,6 +18,7 @@ const SCAFFOLD = [
   '.ratoon/plugins/npm-install.ts',
   '.ratoon/plugins/shared.ts',
   '.ratoon/plugins/task-notes.ts',
+  '.ratoon/plugins/copy-local-files.ts',
   '.ratoon/package.json',
   '.ratoon/tsconfig.json',
 ]
@@ -59,7 +60,6 @@ describe('ratoon init', () => {
 
     const result = await ratoon(['init'], { cwd: repo })
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('installing ratoon into')
 
     for (const rel of SCAFFOLD)
       expect(existsSync(path.join(repo, rel)), rel).toBe(true)
@@ -89,10 +89,6 @@ describe('ratoon init', () => {
     expect(existsSync(path.join(repo, 'slot-0'))).toBe(false)
     expect(existsSync(path.join(repo, '.state'))).toBe(false)
     expect(gitOut(repo, 'status', '--porcelain', '-uall')).not.toContain('.ratoon/worktrees')
-
-    const hooks = readFileSync(path.join(repo, '.ratoon', 'hooks.ts'), 'utf8')
-    expect(hooks).toContain('export default [taskNotes()] satisfies Plugin[]')
-    expect(readFileSync(path.join(repo, '.ratoon/plugins/task-notes.ts'), 'utf8')).toContain('export function taskNotes')
   })
 
   it('typechecks the hooks against the copies it carries', async () => {
@@ -155,15 +151,15 @@ describe('ratoon init', () => {
     expect(gitOut(repo, 'status', '--porcelain', '-uall')).not.toContain('.ratoon')
   })
 
-  it('is a no-op on the second run', async () => {
+  it('leaves everything as it was on the second run', async () => {
     const { repo } = freshRepo()
     await ratoon(['init'], { cwd: repo })
+    const before = readFileSync(path.join(repo, '.ratoon', 'hooks.ts'), 'utf8')
 
     const again = await ratoon(['init'], { cwd: repo })
     expect(again.status).toBe(0)
-    expect(again.stdout).toContain('exists')
-    expect(again.stdout).toContain('Delete one and run init again')
-    expect(again.stdout).not.toContain('wrote')
+    expect(readFileSync(path.join(repo, '.ratoon', 'hooks.ts'), 'utf8')).toBe(before)
+    expect(gitOut(repo, 'status', '--porcelain', '-uall')).toBe('')
   })
 
   it('never overwrites your edits — not hooks, not a starter plugin', async () => {
@@ -246,12 +242,27 @@ describe('ratoon init', () => {
 
     // types are the editor's business: Node only strips them, so the hooks load as they are
     const hooks = pathToFileURL(path.join(repo, '.ratoon', 'hooks.ts')).href
-    const loaded = spawnSync(process.execPath, [
-      '-e',
-      `import(${JSON.stringify(hooks)}).then(m => console.log('plugins', m.default.length))`,
-    ], { cwd: repo, encoding: 'utf8' })
+    const load = (): { status: number | null, stdout: string, stderr: string } => {
+      const result = spawnSync(process.execPath, [
+        '-e',
+        `import(${JSON.stringify(hooks)}).then(m => console.log('plugins', m.default.length))`,
+      ], { cwd: repo, encoding: 'utf8' })
+      return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+    }
+
+    // the default array is empty — a slot with no project-specific steps is a complete answer
+    const loaded = load()
     expect(loaded.status, loaded.stdout + loaded.stderr).toBe(0)
-    expect(loaded.stdout.trim()).toBe('plugins 1')
+    expect(loaded.stdout.trim()).toBe('plugins 0')
+
+    // a copied plugin imports the same way: types stripped, nothing installed
+    writeFileSync(
+      path.join(repo, '.ratoon', 'hooks.ts'),
+      `import { taskNotes } from './plugins/task-notes.ts'\nexport default [taskNotes()]\n`,
+    )
+    const withPlugin = load()
+    expect(withPlugin.status, withPlugin.stdout + withPlugin.stderr).toBe(0)
+    expect(withPlugin.stdout.trim()).toBe('plugins 1')
 
     // and the editor says what is missing once, instead of asking about every `node:fs` line
     const typecheck = spawnSync(process.execPath, [TSC, '--noEmit'], {

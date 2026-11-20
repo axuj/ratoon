@@ -20,6 +20,7 @@ const SCAFFOLD = [
   '.ratoon/hooks.ts',
   '.ratoon/types.ts',
   '.ratoon/plugins/npm-install.ts',
+  '.ratoon/plugins/copy-local-files.ts',
   '.ratoon/plugins/task-notes.ts',
   '.ratoon/plugins/shared.ts',
 ]

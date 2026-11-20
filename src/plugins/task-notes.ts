@@ -44,6 +44,9 @@ function defaultTemplate(ctx: TaskNotesContext): string {
  * Written at `start` and left in place when a task ends — a paused `finish` or an `abandon` is
  * exactly when someone needs to read what was in progress. `clearTask` keeps the file; the next
  * task in that slot overwrites it, so it describes the current task only, not history.
+ *
+ * Add `taskNotes()` to `.ratoon/hooks.ts` to turn it on; it also adds `ratoon task list`, which
+ * prints the pool with one `NOTES` column per slot.
  */
 export function taskNotes(options: TaskNotesOptions = {}): Plugin {
   const file = options.file ?? 'TASK.md'

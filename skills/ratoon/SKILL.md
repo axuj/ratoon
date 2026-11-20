@@ -21,9 +21,8 @@ description: Work on several tasks at once in parallel git worktrees, or land a 
 1. `ratoon start <task>` claims a free slot, creates `feature/<task>` from the base commit, and runs
    the hooks. It prints the slot path: edit, commit and test there.
 2. Commit in the slot as often as you like, with the throwaway messages above.
-3. Show the user what changed and **wait for explicit approval**. When `taskNotes()` is enabled,
-   show the handoff sheet too, and put anything under `## Left open` in front of the user before
-   asking.
+3. Show the user what changed and **wait for explicit approval**. Leave the task checked out in its
+   slot until then.
 4. `ratoon finish <task> -m "<message>"` squashes, rebases onto the target, fast-forwards, and parks
    the slot. The `-m` text is the landing commit, verbatim — this one is written for people. The
    target is the branch checked out in the main worktree; `--into <branch>` lands elsewhere and
@@ -31,10 +30,7 @@ description: Work on several tasks at once in parallel git worktrees, or land a 
    `--include-base`; see `references/stacking.md`.
 5. `ratoon abandon <task>` throws the work away and parks the slot.
 
-`ratoon list` shows the pool. `ratoon task list` shows the same table with a `NOTES` column for
-every slot's handoff sheet; it comes from `taskNotes()`, which `init` enables in `.ratoon/hooks.ts`
-by default.
-`ratoon <command> --help` is the reference for flags.
+`ratoon list` shows the pool. `ratoon <command> --help` is the reference for flags.
 
 ## The tool in one paragraph
 
@@ -61,7 +57,6 @@ Read the actual path from `ratoon list` or from `start` output instead of assumi
   rule, sharing hook files, hooks are read from the main working tree, dirty trees, conflict pause
   and exit 2.
 - `references/upgrade.md` — 0.3.x kept the pool inside the project; what to do with those slots.
-- `references/handoff-sheet.md` — how to write `TASK.md`, and what to read when a subagent takes over.
 - `references/dispatch.md` — what to tell a subagent with an isolated context.
-- Writing a plugin — read the files `ratoon init` wrote: `.ratoon/types.ts` is the contract,
-  `.ratoon/hooks.ts` is the `Plugin[]` to edit, `.ratoon/plugins/` holds editable examples.
+- Writing a plugin — `references/plugins.md`. The contract is `.ratoon/types.ts`, the examples are
+  in `.ratoon/plugins/`.

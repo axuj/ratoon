@@ -46,6 +46,12 @@ export const TASK_FILE = `import { taskNotes } from './plugins/task-notes.ts'
 export default [taskNotes()]
 `
 
+/** The real `copyLocalFiles` starter plugin — carries an ignored local file into the slot. */
+export const COPY_LOCAL = `import { copyLocalFiles } from './plugins/copy-local-files.ts'
+
+export default [copyLocalFiles({ files: ['.env.local'] })]
+`
+
 /** Fails during `ratoon start`, before the slot is handed over. */
 export const FAIL_ON_START = `export default [
   { name: 'boom', onStart() { throw new Error('start boom') } },

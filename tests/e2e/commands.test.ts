@@ -2,6 +2,7 @@ import type { Repo } from '../helpers/repo.ts'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { TASK_FILE } from '../helpers/hooks.ts'
 import { finish, makeRepo, ratoon, start, writeHooks } from '../helpers/repo.ts'
 
 let repo: Repo | undefined
@@ -14,6 +15,16 @@ afterEach(() => {
 async function fixture(): Promise<Repo> {
   repo = await makeRepo()
   return repo
+}
+
+/**
+ * The same fixture with the starter example enabled: `taskNotes()` is not in the default hooks
+ * array, and it is the plugin that owns `ratoon task list`.
+ */
+async function notesFixture(): Promise<Repo> {
+  const r = await fixture()
+  writeHooks(r, TASK_FILE)
+  return r
 }
 
 /** The three columns every pool listing shares, regardless of the extra columns a command adds. */
@@ -29,7 +40,7 @@ function summary(out: string): string | undefined {
 
 describe('plugin commands', () => {
   it('lists a plugin command in help, one level down too', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
 
     const root = await ratoon(['--help'], { cwd: r.repo })
     expect(root.status, root.stderr).toBe(0)
@@ -43,7 +54,7 @@ describe('plugin commands', () => {
   })
 
   it('renders the pool table when no slots exist yet', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
 
     const out = await ratoon(['task', 'list'], { cwd: r.repo })
     expect(out.status, out.stderr).toBe(0)
@@ -55,7 +66,7 @@ describe('plugin commands', () => {
   })
 
   it('shows where the handoff sheet of a running task lives', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
     expect((await start(r, 'add-banner')).status).toBe(0)
 
     const out = await ratoon(['task', 'list'], { cwd: r.repo })
@@ -66,7 +77,7 @@ describe('plugin commands', () => {
   })
 
   it('lists every busy slot, not just one', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
     expect((await start(r, 'alpha')).status).toBe(0)
     expect((await start(r, 'beta')).status).toBe(0)
 
@@ -78,7 +89,7 @@ describe('plugin commands', () => {
   })
 
   it('still lists a slot after its task has landed', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
     expect((await start(r, 'alpha')).status).toBe(0)
     expect((await finish(r, 'alpha', ['-m', 'feat: alpha'])).status).toBe(0)
 
@@ -90,7 +101,7 @@ describe('plugin commands', () => {
   })
 
   it('uses the same rows, status labels and summary as ratoon list', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
     expect((await start(r, 'alpha')).status).toBe(0)
     expect((await finish(r, 'alpha', ['-m', 'feat: alpha'])).status).toBe(0)
     expect((await start(r, 'beta')).status).toBe(0)
@@ -121,7 +132,7 @@ export default [taskNotes({ file: 'NOTES.md' })]
   })
 
   it('keeps the engine\'s option-order rule in front of plugin commands', async () => {
-    const r = await fixture()
+    const r = await notesFixture()
 
     const out = await ratoon(['--base', 'master', 'task', 'list'], { cwd: r.repo })
     expect(out.status).toBe(1)
