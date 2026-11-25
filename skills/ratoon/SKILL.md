@@ -47,6 +47,7 @@ Read the actual path from `ratoon list` or from `start` output instead of assumi
 
 - One task per slot. The task name *is* the branch, so two agents cannot use the same name.
 - A change is not landed until `finish` succeeds.
+- Never `git stash` in a slot. To put work aside, commit it — `finish` lands commits only.
 
 ## Read these when you need them
 
