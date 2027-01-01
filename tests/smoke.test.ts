@@ -13,12 +13,14 @@ function runCli(...args: string[]): { status: number, stdout: string, stderr: st
 }
 
 describe('citty command tree', () => {
-  it('exposes the five built-in commands through meta', () => {
+  it('exposes the seven built-in commands through meta', () => {
     expect(Object.keys(builtInCommands)).toEqual([
       'init',
       'start',
+      'setup',
       'finish',
       'abandon',
+      'status',
       'list',
     ])
   })
@@ -29,15 +31,17 @@ describe('citty command tree', () => {
     for (const command of [
       'init',
       'start',
+      'setup',
       'finish',
       'abandon',
+      'status',
       'list',
     ])
       expect(help.stdout).toContain(command)
   })
 
-  it('offers --base only on the command that reads it', () => {
-    expect(runCli('start', '--help').stdout).toContain('--base')
+  it('offers --from only on the command that reads it', () => {
+    expect(runCli('start', '--help').stdout).toContain('--from')
     for (const args of [
       ['finish', '--help'],
       ['abandon', '--help'],
@@ -46,8 +50,8 @@ describe('citty command tree', () => {
     ]) {
       const help = runCli(...args)
       expect(help.status).toBe(0)
-      // a declared option, not the `--base` inside `--include-base` / `--skip-base` or prose
-      expect(help.stdout).not.toMatch(/^\s+--base(?:=|\s)/m)
+      // a declared option, not prose about where a branch starts
+      expect(help.stdout).not.toMatch(/^\s+--from(?:=|\s)/m)
     }
   })
 
@@ -69,10 +73,10 @@ describe('citty command tree', () => {
     expect(unknown.stderr).toContain('Unknown command teleport')
   })
 
-  it('fails when the task positional is missing', () => {
+  it('fails when the name positional is missing', () => {
     const missing = runCli('start')
     expect(missing.status).toBe(1)
-    expect(missing.stderr).toContain('Missing required positional argument: TASK')
+    expect(missing.stderr).toContain('Missing required positional argument: NAME')
   })
 
   it('survives a consumer that closes the pipe early', async () => {
@@ -112,7 +116,7 @@ describe('unknown options', () => {
     const out = runCli('finish', 'demo', '-m', '--not-a-flag')
     // no flag complaint: it got as far as looking for the task, which does not exist here
     expect(out.stderr).not.toContain('unknown option')
-    expect(out.stderr).toContain('no slot is working on task')
+    expect(out.stderr).toContain('no slot is working on ratoon/demo')
   })
 })
 
@@ -124,10 +128,17 @@ function flagsOf(command: string) {
 
 describe('unknown flag check', () => {
   it('reads the whitelist off the command, so a flag removed there is rejected', () => {
-    expect(firstUnknownFlag(['t', '--base', 'master'], flagsOf('start'))).toBeUndefined()
+    expect(firstUnknownFlag(['t', '--from', 'master'], flagsOf('start'))).toBeUndefined()
     expect(firstUnknownFlag(['t', '--into', 'v2'], flagsOf('finish'))).toBeUndefined()
-    // finish does not declare --base: it is a start flag
-    expect(firstUnknownFlag(['t', '--base', 'master'], flagsOf('finish'))).toBe('--base')
+    // finish does not declare --from: it is a start flag
+    expect(firstUnknownFlag(['t', '--from', 'master'], flagsOf('finish'))).toBe('--from')
+    // the old names are gone everywhere, so no reader can copy them over from an older note
+    expect(firstUnknownFlag(['t', '--base', 'master'], flagsOf('start'))).toBe('--base')
+    // the positional carries a branch now; there is no second way to name one
+    expect(firstUnknownFlag(['t', '--branch', 'x'], flagsOf('start'))).toBe('--branch')
+    // the deferral flag was renamed with the command
+    expect(firstUnknownFlag(['t', '--defer-setup'], flagsOf('start'))).toBeUndefined()
+    expect(firstUnknownFlag(['t', '--defer-hooks'], flagsOf('start'))).toBe('--defer-hooks')
   })
 
   it('accepts every spelling citty itself accepts', () => {
@@ -138,11 +149,16 @@ describe('unknown flag check', () => {
       ['-h'],
       ['--help'],
       ['--version'],
+      // citty rewrites --no-X to X = false before parsing, so a declared switch needs its
+      // negation read here too, or --no-stack would be rejected after being honoured
+      ['--from', 'x', '--no-stack'],
     ]
     for (const argv of accepted)
       expect(firstUnknownFlag(argv, start), argv.join(' ')).toBeUndefined()
-    // `--no-x` is not a spelling citty knows: it lands as its own key, so `x` keeps its default
+    // a string flag has no boolean to switch off: `--no-into` would silently become false
     expect(firstUnknownFlag(['--no-into'], flagsOf('finish'))).toBe('--no-into')
+    // ... and neither has the `--no-base` that start no longer declares
+    expect(firstUnknownFlag(['--no-base'], start)).toBe('--no-base')
   })
 
   it('never reads a value as a flag', () => {
@@ -155,10 +171,10 @@ describe('unknown flag check', () => {
 
 describe('option order', () => {
   it('sends an option written before the command back to its command', () => {
-    const out = runCli('--base', 'master', 'start', 'demo')
+    const out = runCli('--from', 'master', 'start', 'demo')
     expect(out.status).toBe(1)
-    expect(out.stderr).toContain('--base is a `start` option and goes after the command')
-    expect(out.stderr).toContain('ratoon start <task> --base <value>')
+    expect(out.stderr).toContain('--from is a `start` option and goes after the command')
+    expect(out.stderr).toContain('ratoon start <task> --from <value>')
   })
 
   it('calls a leading option no command declares by what it is', () => {
@@ -170,11 +186,11 @@ describe('option order', () => {
   const accepted: [name: string, argv: string[]][] = [
     [
       'the supported order',
-      ['start', 'demo', '--base', 'X'],
+      ['start', 'demo', '--from', 'X'],
     ],
     [
       'an option between the command and the task',
-      ['start', '--base', 'X', 'demo'],
+      ['start', '--from', 'X', 'demo'],
     ],
     [
       'a lone help flag',

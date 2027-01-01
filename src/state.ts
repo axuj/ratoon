@@ -1,6 +1,7 @@
 import type { Dirent } from 'node:fs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { branchAt, branchExists } from './git.ts'
 import { exec } from './shell.ts'
 
 // ────────────────────────────────────────────────────────────── the pool
@@ -13,13 +14,15 @@ import { exec } from './shell.ts'
 // checks a task branch out into it, so HEAD is the durable answer. What git cannot tell us lives in
 // `<root>/.state/<slot>/`, one directory per slot:
 //
-//   task     which task this slot is working on (written by start, removed when it lands or dies)
-//   base     the ref and commit a `start --base` named, so finish can ask how to land it
+//   from     the ref, commit and branch a recorded `start --from` named, so finish can ask how to land it
+//   deferred the plugins whose `onStart` a `start --defer-setup` left for `ratoon setup`
 //   busy     the pid of the command in there right now, so nobody else may touch it
 //   install  fingerprint of the manifests `npmInstall()` already installed (see plugins/npm-install.ts)
 //
-// `task` is stored rather than derived from the branch because a rebase that paused on a conflict
-// leaves HEAD detached — the branch name is nowhere to be read at exactly the moment it matters.
+// Nothing about the task is stored: the branch checked out in the worktree is the slot's identity,
+// and a second copy of that fact could only drift from it. A name is derived when one is needed
+// (`taskOf`), and a rebase that paused on a conflict is no longer a hole — git keeps the branch it
+// came from in the rebase state, which `branchAt` reads.
 
 /** A claim whose owner file cannot be read is either mid-write or residue; only age separates them. */
 const CLAIM_STALE_MS = 5_000
@@ -32,14 +35,16 @@ export interface PoolSlot {
   worktree: boolean
   /** git still has the binding, but the directory is gone */
   missing: boolean
-  /** checked out branch, "" when detached (the parked state) */
+  /** the branch it stands on — including a rebase paused mid-flight; "" when parked */
   branch: string
-  /** task this slot is working on, "" when free */
-  task: string
-  /** the ref `start --base` named, "" when the task did not name one */
-  baseRef: string
+  /** the ref a recorded `start --from` named, "" when the task did not name one */
+  from: string
   /** that ref's commit at start, "" when the task did not name one */
-  baseSha: string
+  fromSha: string
+  /** the branch the record belongs to, "" when there is none */
+  fromBranch: string
+  /** plugins whose `onStart` is still owed to `ratoon setup`; empty when nothing is deferred */
+  deferred: string[]
   /** pid of the command working in it right now, 0 when none */
   claimedBy: number
 }
@@ -64,40 +69,129 @@ function claimFile(root: string, dir: string): string {
   return path.join(stateDir(root, dir), 'busy')
 }
 
-function taskFile(root: string, dir: string): string {
-  return path.join(stateDir(root, dir), 'task')
+function fromFile(root: string, dir: string): string {
+  return path.join(stateDir(root, dir), 'from')
 }
 
+/** ratoon 0.4.1 and earlier stored the start point in `base` without a branch column. */
 function baseFile(root: string, dir: string): string {
   return path.join(stateDir(root, dir), 'base')
 }
 
+function deferredFile(root: string, dir: string): string {
+  return path.join(stateDir(root, dir), 'deferred')
+}
+
+/** Write via a temp file and rename, so a reader never sees a half-written record. */
+function writeAtomic(file: string, content: string): void {
+  mkdirSync(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  writeFileSync(temp, content)
+  renameSync(temp, file)
+}
+
 /**
- * Record the ref and commit a `start --base` named. The task was cut from that snapshot, and
+ * Record the ref and commit a `start --from` named. The task was cut from that snapshot, and
  * `finish` must be told whether to land it or only the task's own changes — so the pair is kept
  * next to the task, not re-derived from git later.
  */
-export function setBase(root: string, dir: string, ref: string, sha: string): void {
+export function setFrom(root: string, dir: string, ref: string, sha: string, branch = ''): void {
   if (ref === '' || sha === '')
     return
-  mkdirSync(stateDir(root, dir), { recursive: true })
-  writeFileSync(baseFile(root, dir), `${ref}\t${sha}\n`)
-}
-
-export function clearBase(root: string, dir: string): void {
+  writeAtomic(fromFile(root, dir), `${ref}\t${sha}\t${branch}\n`)
   rmSync(baseFile(root, dir), { force: true })
 }
 
-function readBase(root: string, dir: string): { ref: string, sha: string } {
+export function clearFrom(root: string, dir: string): void {
+  rmSync(fromFile(root, dir), { force: true })
+  rmSync(baseFile(root, dir), { force: true })
+}
+
+/**
+ * Record the plugins whose `onStart` a `start --defer-setup` left for `ratoon setup`, one name per
+ * line in plugin order. Whether an install has run is the install plugin's own fingerprint; "this
+ * slot still owes setup" is what `finish` has to refuse on, and it is not derivable from git or
+ * from any one plugin. An empty list is the absence of the file, never an empty file.
+ */
+export function setDeferred(root: string, dir: string, names: readonly string[]): void {
+  const unique = names.filter((name, index) => name !== '' && names.indexOf(name) === index)
+  if (unique.length === 0) {
+    clearDeferred(root, dir)
+    return
+  }
+  writeAtomic(deferredFile(root, dir), `${unique.join('\n')}\n`)
+}
+
+export function clearDeferred(root: string, dir: string): void {
+  rmSync(deferredFile(root, dir), { force: true })
+}
+
+export function readDeferred(root: string, dir: string): string[] {
   try {
-    const [ref = '', sha = ''] = readFileSync(baseFile(root, dir), 'utf8').trim().split('\t')
+    return readFileSync(deferredFile(root, dir), 'utf8')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line !== '')
+  }
+  catch {
+    return []
+  }
+}
+
+function readRecord(file: string): { ref: string, sha: string, branch: string } {
+  try {
+    const [ref = '', sha = '', branch = ''] = readFileSync(file, 'utf8').trim().split('\t')
     return {
       ref: ref.trim(),
       sha: sha.trim(),
+      branch: branch.trim(),
     }
   }
   catch {
-    return { ref: '', sha: '' }
+    return { ref: '', sha: '', branch: '' }
+  }
+}
+
+function readFrom(root: string, dir: string): { ref: string, sha: string, branch: string } {
+  const current = readRecord(fromFile(root, dir))
+  if (current.ref !== '')
+    return current
+  return readRecord(baseFile(root, dir))
+}
+
+/** Raw record files a start is about to change, so a failed start can put them back unchanged. */
+export interface StateSnapshot {
+  files: Record<string, string | undefined>
+}
+
+export function snapshotState(root: string, dir: string): StateSnapshot {
+  const read = (file: string): string | undefined => {
+    try {
+      return readFileSync(file, 'utf8')
+    }
+    catch {
+      return undefined
+    }
+  }
+  return {
+    files: {
+      from: read(fromFile(root, dir)),
+      base: read(baseFile(root, dir)),
+      deferred: read(deferredFile(root, dir)),
+    },
+  }
+}
+
+export function restoreState(root: string, dir: string, snapshot: StateSnapshot): void {
+  const entries = Object.entries(snapshot.files)
+  if (entries.every(([, content]) => content === undefined))
+    return
+  for (const [name, content] of entries) {
+    const file = path.join(stateDir(root, dir), name)
+    if (content === undefined)
+      rmSync(file, { force: true })
+    else
+      writeAtomic(file, content)
   }
 }
 
@@ -132,10 +226,12 @@ export function claimOn(root: string, dir: string): number {
 
 /**
  * Take a slot: an exclusive create of its `busy` file, so two commands can never both win and no
- * global lock has to exist. Also writes `task`, which is what the rest of ratoon looks a slot up by
- * while it is busy. Returns false when somebody else holds it.
+ * global lock has to exist. Returns false when somebody else holds it.
+ *
+ * Nothing about the task is written — the branch is the identity. A slot is therefore "in use"
+ * exactly when a branch is checked out in it, which is a fact git owns.
  */
-export function claim(root: string, dir: string, task: string): boolean {
+export function claim(root: string, dir: string): boolean {
   const file = claimFile(root, dir)
   mkdirSync(path.dirname(file), { recursive: true })
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -170,8 +266,7 @@ export function claim(root: string, dir: string, task: string): boolean {
       rmSync(stolen, { force: true })
       continue
     }
-    // the claim is ours from here on; `task` is how the rest of ratoon finds this slot again
-    writeFileSync(taskFile(root, dir), task)
+    // the claim is ours from here on
     return true
   }
   return false
@@ -185,20 +280,20 @@ export function release(root: string, dir: string): void {
   rmSync(file, { force: true })
 }
 
-/** The slot is done with this task — free again. */
-export function clearTask(root: string, dir: string): void {
+/** The slot is done with this task — free again: no claim, no recorded start point, no owed setup. */
+export function clearSlot(root: string, dir: string): void {
   rmSync(claimFile(root, dir), { force: true })
-  rmSync(taskFile(root, dir), { force: true })
-  clearBase(root, dir)
+  clearFrom(root, dir)
+  clearDeferred(root, dir)
 }
 
-function readTask(root: string, dir: string): string {
-  try {
-    return readFileSync(taskFile(root, dir), 'utf8').trim()
-  }
-  catch {
-    return ''
-  }
+/**
+ * The branch and its recorded start point outlive the slot (`abandon --keep-branch`): only the
+ * claim and owed setup go, so `start --resume` still knows the stack question.
+ */
+export function clearForResume(root: string, dir: string): void {
+  rmSync(claimFile(root, dir), { force: true })
+  clearDeferred(root, dir)
 }
 
 /** Real path, case-folded on Windows — git reports the long form of a path, temp dirs are 8.3. */
@@ -318,35 +413,72 @@ export async function scanPool(root: string, mainDir: string): Promise<PoolSlot[
   for (const dir of known.keys())
     names.add(dir)
 
-  return [...names].sort(bySlotName).map((dir) => {
+  const slots: PoolSlot[] = []
+  for (const dir of [...names].sort(bySlotName)) {
     const slotPath = path.join(root, dir)
     const worktree = known.get(dir)
-    const { ref: baseRef, sha: baseSha } = readBase(root, dir)
-    return {
+    const { ref: from, sha: fromSha, branch: fromBranch } = readFrom(root, dir)
+    slots.push({
       dir,
       path: slotPath,
       worktree: worktree !== undefined,
       missing: !existsSync(slotPath),
-      branch: worktree?.branch ?? '',
-      task: readTask(root, dir),
-      baseRef,
-      baseSha,
+      // `branchAt` is the whole answer, not just git's checked-out branch: a rebase stopped on a
+      // conflict leaves HEAD detached, and the slot is still working on the branch it came from.
+      // A binding whose directory is gone has only the worktree list's word left.
+      branch: worktree
+        ? (await branchAt(slotPath) || worktree.branch)
+        : '',
+      from,
+      fromSha,
+      fromBranch,
+      deferred: readDeferred(root, dir),
       claimedBy: claimOn(root, dir),
-    }
-  })
+    })
+  }
+  return slots
 }
 
-/** The slots ratoon may hand out: real worktrees, parked, with no task and nobody in them. */
+/** The slots ratoon may hand out: real worktrees, parked, with nobody in them. */
 export function isFree(slot: PoolSlot): boolean {
-  return slot.worktree && !slot.missing && !slot.branch && !slot.task && slot.claimedBy === 0
+  return slot.worktree && !slot.missing && !slot.branch && slot.claimedBy === 0
 }
 
 /**
- * The slot working on `task`: by its own `task` file, else by the branch it has checked out. The
- * second half is what makes a lost `.state/` recoverable instead of a dead end.
+ * The display name of the work in a branch: the branch with its prefix taken off, or the branch
+ * itself when it does not carry one. Derived on demand, never stored — `ratoon/x` is task `x`,
+ * and a branch a tool named `t3/test-chat` is its own name.
  */
-export function slotForTask(pool: PoolSlot[], task: string, branch: string): PoolSlot | undefined {
-  return pool.find(s => s.task === task) ?? pool.find(s => s.branch === branch)
+export function taskOf(branch: string, branchPrefix = 'ratoon/'): string {
+  return branchPrefix !== '' && branch.startsWith(branchPrefix)
+    ? branch.slice(branchPrefix.length)
+    : branch
+}
+
+/**
+ * The branch a command name means. A slash says the name *is* the branch; a bare name is an exact
+ * branch when one exists, otherwise the branch `start` would have made for that task name. Nothing
+ * is guessed from the pool — a caller may name a branch no slot has yet, and the answer is still
+ * a branch name.
+ */
+export async function branchNamed(mainDir: string, name: string, branchPrefix: string): Promise<string> {
+  const given = name.replace(/^refs\/heads\//, '')
+  if (given.includes('/'))
+    return given
+  return await branchExists(mainDir, given)
+    ? given
+    : `${branchPrefix}${given}`
+}
+
+/**
+ * The slot whose directory is `given`. A path is compared through `realKey`, so a caller that
+ * quotes it from `start` — or spells it with another separator, a trailing slash or an 8.3 name —
+ * still finds the slot. It is never parsed for a `slot-N` name: the directory is a locator, and
+ * the pool is what says which slot it belongs to.
+ */
+export function slotForPath(pool: PoolSlot[], given: string): PoolSlot | undefined {
+  const key = realKey(given)
+  return pool.find(slot => realKey(slot.path) === key)
 }
 
 /** One line per slot — the pool an error message can show without a JSON dump. */
@@ -358,8 +490,8 @@ export function poolSummary(pool: PoolSlot[]): string {
       return `  ${slot.dir}  missing (git still has the binding — \`git worktree prune\` clears it)`
     if (!slot.worktree)
       return `  ${slot.dir}  not a git worktree (left alone)`
-    if (slot.task || slot.branch) {
-      return `  ${slot.dir}  busy: ${slot.task || slot.branch}${slot.claimedBy
+    if (slot.branch) {
+      return `  ${slot.dir}  busy: ${slot.branch}${slot.claimedBy
         ? ` (pid ${slot.claimedBy})`
         : ''}`
     }

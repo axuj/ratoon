@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BLOCKING_FINISH, FAIL_ON_FINISH, MARKER, TASK_FILE } from '../helpers/hooks.ts'
 import {
+  abandon,
   commitAll,
   finish as finishCli,
   gitOut,
@@ -62,14 +63,14 @@ describe('ratoon finish', () => {
     // nothing to land means nothing to title — no `-m` needed
     const result = await finishUntitled('empty-task')
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('[1/4] verifying feature/empty-task in slot-0')
-    expect(result.stdout).toContain('feature/empty-task is already on top of master')
+    expect(result.stdout).toContain('[1/4] verifying ratoon/empty-task in slot-0')
+    expect(result.stdout).toContain('ratoon/empty-task is already on top of master')
     expect(result.stdout).toContain('[4/4] parking slot slot-0')
     // the default hooks array is empty, so no plugin runs for either lifecycle
     expect(hooksLine(result.stdout)).toBe('plugins : loaded (no plugins)')
 
     expect(gitOut(c.repo, 'rev-parse', 'master')).toBe(before)
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/empty-task')).toBe('')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/empty-task')).toBe('')
     expect(gitOut(slotDir(c, 'slot-0'), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD')
     expect(slotState()).toMatchObject({ busy: false })
     expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
@@ -86,12 +87,12 @@ describe('ratoon finish', () => {
 
     const result = await finish('net-zero')
     expect(result.status, result.stdout + result.stderr).toBe(0)
-    expect(result.stdout).toContain(`nothing : feature/net-zero changes nothing on master — nothing to land`)
+    expect(result.stdout).toContain(`nothing : ratoon/net-zero changes nothing on master — nothing to land`)
     expect(result.stdout).not.toContain('squashed')
 
     // neither the drafts nor an empty commit: the base does not move at all
     expect(gitOut(c.repo, 'rev-parse', 'master')).toBe(before)
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/net-zero')).toBe('')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/net-zero')).toBe('')
     expect(slotState()).toMatchObject({ busy: false })
   })
 
@@ -101,11 +102,11 @@ describe('ratoon finish', () => {
 
     const result = await finish('logged-task')
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('[1/4] verifying feature/logged-task in slot-0')
+    expect(result.stdout).toContain('[1/4] verifying ratoon/logged-task in slot-0')
     expect(result.stdout).toContain('[2/4] onFinish')
     expect(hooksLine(result.stdout)).toBe('plugins : loaded (marker)')
-    expect(result.stdout).toContain('[3/4] landing feature/logged-task on master')
-    expect(result.stdout).toContain('feature/logged-task is already on top of master')
+    expect(result.stdout).toContain('[3/4] landing ratoon/logged-task on master')
+    expect(result.stdout).toContain('ratoon/logged-task is already on top of master')
     expect(result.stdout).toContain('[4/4] parking slot slot-0')
     expect(result.stdout).toContain('Done. Slot parked')
   })
@@ -118,7 +119,7 @@ describe('ratoon finish', () => {
     // title === the commit's own subject: nothing is rewritten, the sha is the one just made
     const result = await finish('ship-it', [], 'add feature')
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('feature/ship-it is already on top of master')
+    expect(result.stdout).toContain('ratoon/ship-it is already on top of master')
 
     expect(gitOut(c.repo, 'rev-parse', 'master')).toBe(head)
     expect(gitOut(c.repo, 'rev-list', '--merges', 'master')).toBe('')
@@ -168,7 +169,7 @@ describe('ratoon finish', () => {
     const title = 'feat: already final\n\nsecond line'
     await start(c, 'already-final')
     commitInSlot('slot-0', 'a.txt', 'a\n', title)
-    const branch = gitOut(c.repo, 'rev-parse', 'feature/already-final')
+    const branch = gitOut(c.repo, 'rev-parse', 'ratoon/already-final')
 
     const result = await finish('already-final', [], title)
     expect(result.status).toBe(0)
@@ -183,12 +184,12 @@ describe('ratoon finish', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('finish needs a title — pass -m "<title>"')
     expect(result.stderr).toContain('ratoon finish untitled -m "<title>"')
-    expect(result.stderr).toContain('commits on feature/untitled:\n  step one')
+    expect(result.stderr).toContain('commits on ratoon/untitled:\n  step one')
 
     // nothing was touched: branch, commit, slot and base are exactly as they were
     expect(gitOut(c.repo, 'log', '--format=%s').split('\n')).toEqual(['init'])
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/untitled')).toContain('feature/untitled')
-    expect(slotState()).toMatchObject({ busy: true, task: 'untitled', branch: 'feature/untitled' })
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/untitled')).toContain('ratoon/untitled')
+    expect(slotState()).toMatchObject({ busy: true, task: 'untitled', branch: 'ratoon/untitled' })
   })
 
   it('rebases onto the base branch when it moved on, keeping history linear', async () => {
@@ -201,7 +202,7 @@ describe('ratoon finish', () => {
 
     const result = await finish('behind-task')
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('master has new commits — rebasing feature/behind-task onto master')
+    expect(result.stdout).toContain('master has new commits — rebasing ratoon/behind-task onto master')
 
     expect(gitOut(c.repo, 'rev-list', '--merges', 'master')).toBe('')
     expect(gitOut(c.repo, 'rev-list', '--count', 'master')).toBe('3')
@@ -243,7 +244,7 @@ describe('ratoon finish', () => {
     expect(result.stderr).not.toContain('changes to versioned files')
 
     // nothing was merged and the slot is still taken
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/dirty-task')).toContain('feature/dirty-task')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/dirty-task')).toContain('ratoon/dirty-task')
     expect(slotState()).toMatchObject({ busy: true, task: 'dirty-task' })
   })
 
@@ -342,8 +343,8 @@ describe('ratoon finish', () => {
     expect(result.stderr).toContain('plugin "boom" failed in onFinish')
     expect(result.stderr).toContain('finish boom')
 
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/fail-finish')).toContain('feature/fail-finish')
-    expect(gitOut(slotDir(c, 'slot-0'), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feature/fail-finish')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/fail-finish')).toContain('ratoon/fail-finish')
+    expect(gitOut(slotDir(c, 'slot-0'), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('ratoon/fail-finish')
     expect(slotState()).toMatchObject({ busy: true, task: 'fail-finish' })
     expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
   })
@@ -351,17 +352,41 @@ describe('ratoon finish', () => {
   it('errors when no slot knows the task', async () => {
     const result = await finish('never-started')
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('no slot is working on task never-started')
+    expect(result.stderr).toContain('no slot is working on ratoon/never-started')
   })
 
-  it('errors when the slot is not on the expected branch', async () => {
+  it('does not land a slot that was detached by hand', async () => {
     await start(c, 'switched-task')
     gitOut(slotDir(c, 'slot-0'), 'checkout', '--detach', 'master')
 
     const result = await finish('switched-task')
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('expected feature/switched-task')
-    expect(slotState()).toMatchObject({ busy: true })
+    // the slot is on no branch, so no slot is working on that branch — the branch is the identity
+    expect(result.stderr).toContain('no slot is working on ratoon/switched-task')
+    // nothing was squashed or merged, and the branch is still there to land by hand
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/switched-task')).toContain('ratoon/switched-task')
+    // a slot detached by hand reads as free: the documented cost of branch-as-identity
+    expect(slotState()).toMatchObject({ busy: false })
+  })
+
+  it('lands the title a retried finish was given, not the one from the paused run', async () => {
+    await start(c, 'retitled')
+    writeFile(path.join(slotDir(c, 'slot-0'), 'index.js'), 'export const x = 2\n')
+    gitOut(slotDir(c, 'slot-0'), 'add', 'index.js')
+    gitOut(slotDir(c, 'slot-0'), 'commit', '-m', 'task edit')
+    writeFile(path.join(c.repo, 'index.js'), 'export const x = 3\n')
+    await commitAll(c.repo, 'mainline edit')
+
+    const paused = await finish('retitled', ['-m', 'feat: first wording'])
+    expect(paused.status, paused.stderr).toBe(2)
+
+    writeFile(path.join(slotDir(c, 'slot-0'), 'index.js'), 'export const x = 2\n')
+    gitOut(slotDir(c, 'slot-0'), 'add', 'index.js')
+    const landed = await finish('retitled', ['-m', 'feat: second wording'])
+    expect(landed.status, `stdout:\n${landed.stdout}\nstderr:\n${landed.stderr}`).toBe(0)
+    // the squash is not redone, but the message is amended before it lands
+    expect(gitOut(c.repo, 'log', '-1', '--format=%s', 'master')).toBe('feat: second wording')
+    expect(landed.stdout).toContain('message updated')
   })
 
   it('frees the slot so the next start reuses it without reinstalling', async () => {
@@ -370,7 +395,7 @@ describe('ratoon finish', () => {
 
     const second = await start(c, 'second-round')
     expect(second.status).toBe(0)
-    expect(second.stdout).toContain('[1/3] reusing free slot slot-0 for feature/second-round')
+    expect(second.stdout).toContain('[1/3] reusing free slot slot-0 for ratoon/second-round')
     expect(second.stdout).toContain('[3/3] slot slot-0 ready (reused)')
     expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
   })
@@ -481,7 +506,7 @@ describe('ratoon finish', () => {
 
     const result = await finish('onto-v2', ['--into', 'v2'])
     expect(result.status, result.stdout + result.stderr).toBe(0)
-    expect(result.stdout).toContain('[3/4] landing feature/onto-v2 on v2')
+    expect(result.stdout).toContain('[3/4] landing ratoon/onto-v2 on v2')
     expect(result.stdout).toContain('fast-forwarding v2 without touching the main worktree')
 
     // v2 moved; master, the checked-out branch and the files in the main worktree did not
@@ -504,7 +529,7 @@ describe('ratoon finish', () => {
 
     const result = await finish('onto-moved', ['--into', 'v2'])
     expect(result.status, result.stdout + result.stderr).toBe(0)
-    expect(result.stdout).toContain('v2 has new commits — rebasing feature/onto-moved onto v2')
+    expect(result.stdout).toContain('v2 has new commits — rebasing ratoon/onto-moved onto v2')
 
     // the task replays on top of v2's own commit, and stays the single commit it was
     expect(gitOut(c.repo, 'show', 'v2:v2only.txt')).toBe('v2')
@@ -527,9 +552,9 @@ describe('ratoon finish', () => {
     commitInSlot('slot-0', 'one.txt', 'one\n', 'add one')
     expect((await finish('first-line', ['--into', 'v2'])).status).toBe(0)
 
-    await start(c, 'second-line', ['--base', 'v2'])
+    await start(c, 'second-line', ['--from', 'v2'])
     commitInSlot('slot-0', 'two.txt', 'two\n', 'add two')
-    const second = await finish('second-line', ['--into', 'v2', '--skip-base'])
+    const second = await finish('second-line', ['--into', 'v2', '--skip-stack'])
     expect(second.status, second.stdout + second.stderr).toBe(0)
 
     // v2 carries both, newest on top, one commit each, still linear
@@ -545,50 +570,50 @@ describe('ratoon finish', () => {
     expect(slotState()).toMatchObject({ busy: false })
   })
 
-  it('requires an explicit base choice for a task started with --base', async () => {
+  it('requires an explicit stack choice for a task started with --from', async () => {
     await start(c, 'base-a')
     commitInSlot('slot-0', 'base.txt', 'base\n', 'draft base')
-    const child = await start(c, 'base-b', ['--base', 'feature/base-a'])
+    const child = await start(c, 'base-b', ['--from', 'ratoon/base-a'])
     commitInSlot('slot-1', 'child.txt', 'child\n', 'draft child')
-    expect(child.stdout).toMatch(/base\s+: feature\/base-a @ [0-9a-f]{7}/)
+    expect(child.stdout).toMatch(/from\s+: ratoon\/base-a @ [0-9a-f]{7}/)
 
     const missing = await finish('base-b')
     expect(missing.status).toBe(1)
-    expect(missing.stderr).toContain('feature/base-b branches from feature/base-a')
-    expect(missing.stderr).toContain('--include-base')
-    expect(missing.stderr).toContain('--skip-base')
+    expect(missing.stderr).toContain('ratoon/base-b is a stack on ratoon/base-a')
+    expect(missing.stderr).toContain('--include-stack')
+    expect(missing.stderr).toContain('--skip-stack')
     expect(missing.stderr).toContain('nothing was changed')
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/base-b')).toContain('feature/base-b')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/base-b')).toContain('ratoon/base-b')
     expect(slotState('slot-1')).toMatchObject({ busy: true })
 
-    const both = await finish('base-b', ['--include-base', '--skip-base'])
+    const both = await finish('base-b', ['--include-stack', '--skip-stack'])
     expect(both.status).toBe(1)
     expect(both.stderr).toContain('are alternatives')
   })
 
-  it('lands only the task delta when --skip-base is chosen', async () => {
+  it('lands only the task delta when --skip-stack is chosen', async () => {
     await start(c, 'delta-a')
     commitInSlot('slot-0', 'shared.txt', 'a: 2\nb: 1\n', 'draft A')
-    await start(c, 'delta-b', ['--base', 'feature/delta-a'])
+    await start(c, 'delta-b', ['--from', 'ratoon/delta-a'])
     commitInSlot('slot-1', 'shared.txt', 'a: 3\nb: 1\n', 'draft B')
 
     expect((await finish('delta-a')).status).toBe(0)
-    const second = await finish('delta-b', ['--skip-base'])
+    const second = await finish('delta-b', ['--skip-stack'])
     expect(second.status, second.stdout + second.stderr).toBe(0)
-    expect(second.stdout).toContain('base    : feature/delta-a')
-    expect(second.stdout).toContain('(skip-base)')
+    expect(second.stdout).toContain('from    : ratoon/delta-a')
+    expect(second.stdout).toContain('(skip-stack)')
     expect(second.stdout).not.toContain('squashed: 2 draft commits')
     expect(gitOut(c.repo, 'show', 'master:shared.txt')).toBe('a: 3\nb: 1')
     expect(gitOut(c.repo, 'show', '--stat', '--format=', 'master')).toContain('1 file changed, 1 insertion(+), 1 deletion(-)')
   })
 
-  it('keeps an unlanded base out of the landed history with --skip-base', async () => {
+  it('keeps an unlanded base out of the landed history with --skip-stack', async () => {
     await start(c, 'skip-a')
     commitInSlot('slot-0', 'base.txt', 'base\n', 'draft A')
-    await start(c, 'skip-b', ['--base', 'feature/skip-a'])
+    await start(c, 'skip-b', ['--from', 'ratoon/skip-a'])
     commitInSlot('slot-1', 'other.txt', 'b only\n', 'draft B')
 
-    const result = await finish('skip-b', ['--skip-base'])
+    const result = await finish('skip-b', ['--skip-stack'])
     expect(result.status, result.stdout + result.stderr).toBe(0)
 
     // only B's delta: A's file and A's commit never reach master
@@ -601,44 +626,44 @@ describe('ratoon finish', () => {
     await start(c, 'multi-a')
     commitInSlot('slot-0', 'shared.txt', 'a: 1.5\nb: 1\n', 'draft A1')
     commitInSlot('slot-0', 'shared.txt', 'a: 2\nb: 1\n', 'draft A2')
-    await start(c, 'multi-b', ['--base', 'feature/multi-a'])
+    await start(c, 'multi-b', ['--from', 'ratoon/multi-a'])
     commitInSlot('slot-1', 'shared.txt', 'a: 3\nb: 1\n', 'draft B')
 
     expect((await finish('multi-a')).status).toBe(0)
-    const second = await finish('multi-b', ['--skip-base'])
+    const second = await finish('multi-b', ['--skip-stack'])
     expect(second.status, second.stdout + second.stderr).toBe(0)
     expect(gitOut(c.repo, 'show', 'master:shared.txt')).toBe('a: 3\nb: 1')
     expect(gitOut(c.repo, 'rev-list', '--count', 'master')).toBe('3')
   })
 
-  it('lands a revert of the base with --skip-base instead of dropping it', async () => {
+  it('lands a revert of the base with --skip-stack instead of dropping it', async () => {
     await start(c, 'revert-a')
     commitInSlot('slot-0', 'shared.txt', 'a: 2\nb: 1\n', 'draft A')
-    await start(c, 'revert-b', ['--base', 'feature/revert-a'])
+    await start(c, 'revert-b', ['--from', 'ratoon/revert-a'])
     commitInSlot('slot-1', 'shared.txt', 'a: 1\nb: 1\n', 'draft B: revert')
 
     expect((await finish('revert-a')).status).toBe(0)
-    const second = await finish('revert-b', ['--skip-base'])
+    const second = await finish('revert-b', ['--skip-stack'])
     expect(second.status, second.stdout + second.stderr).toBe(0)
     expect(second.stdout).not.toContain('nothing to land')
     expect(gitOut(c.repo, 'show', 'master:shared.txt')).toBe('a: 1\nb: 1')
   })
 
-  it('resumes a --skip-base landing after a rebase conflict', async () => {
+  it('resumes a --skip-stack landing after a rebase conflict', async () => {
     await start(c, 'resume-a')
     commitInSlot('slot-0', 'index.js', 'export const x = 2\n', 'draft A')
-    await start(c, 'resume-b', ['--base', 'feature/resume-a'])
+    await start(c, 'resume-b', ['--from', 'ratoon/resume-a'])
     commitInSlot('slot-1', 'index.js', 'export const x = 3\n', 'draft B')
     writeFile(path.join(c.repo, 'index.js'), 'export const x = 4\n')
     await commitAll(c.repo, 'mainline edit')
 
-    const first = await finish('resume-b', ['--skip-base'])
+    const first = await finish('resume-b', ['--skip-stack'])
     expect(first.status).toBe(2)
     expect(first.stderr).toContain('while rebasing onto master')
 
     // the base is gone from the history by then, so the squash cannot be recomputed
     writeFile(path.join(slotDir(c, 'slot-1'), 'index.js'), 'export const x = 5\n')
-    const second = await finish('resume-b', ['--skip-base'])
+    const second = await finish('resume-b', ['--skip-stack'])
     expect(second.status, second.stdout + second.stderr).toBe(0)
     expect(second.stdout).toContain('squashed before the pause')
     expect(gitOut(c.repo, 'show', 'master:index.js')).toBe('export const x = 5')
@@ -646,27 +671,129 @@ describe('ratoon finish', () => {
     expect(gitOut(c.repo, 'rev-list', '--count', 'master')).toBe('3')
   })
 
-  it('lands the base snapshot with --include-base when the base has not landed', async () => {
+  it('lands the base snapshot with --include-stack when the base has not landed', async () => {
     await start(c, 'whole-a')
     commitInSlot('slot-0', 'shared.txt', 'a: 2\nb: 1\n', 'draft A')
-    await start(c, 'whole-b', ['--base', 'feature/whole-a'])
+    await start(c, 'whole-b', ['--from', 'ratoon/whole-a'])
     commitInSlot('slot-1', 'shared.txt', 'a: 3\nb: 1\n', 'draft B')
 
-    const result = await finish('whole-b', ['--include-base'])
+    const result = await finish('whole-b', ['--include-stack'])
     expect(result.status, result.stdout + result.stderr).toBe(0)
-    expect(result.stdout).toContain('(include-base)')
+    expect(result.stdout).toContain('(include-stack)')
     expect(result.stdout).toContain('squashed: 2 draft commits')
     expect(gitOut(c.repo, 'show', 'master:shared.txt')).toBe('a: 3\nb: 1')
     expect(gitOut(c.repo, 'rev-list', '--count', 'master')).toBe('2')
   })
 
-  it('refuses --skip-base for a task that did not name a base', async () => {
+  it('refuses --skip-stack for a task that did not name a start point', async () => {
     await start(c, 'plain-task')
     commitInSlot('slot-0', 'plain.txt', 'plain\n', 'draft')
 
-    const result = await finish('plain-task', ['--skip-base'])
+    const result = await finish('plain-task', ['--skip-stack'])
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('--skip-base needs a task started with --base')
+    expect(result.stderr).toContain('--skip-stack needs a task started with --from')
+  })
+
+  it('refuses --include-stack for a task that did not name a start point', async () => {
+    await start(c, 'plain-include')
+    commitInSlot('slot-0', 'plain.txt', 'plain\n', 'draft')
+
+    const result = await finish('plain-include', ['--include-stack'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('--include-stack needs a task started with --from')
+  })
+
+  it('keeps the stack record across abandon --keep-branch and resume, and --skip-stack lands only B', async () => {
+    await start(c, 'kept-a')
+    commitInSlot('slot-0', 'a.txt', 'a\n', 'draft A')
+    await start(c, 'kept-b', ['--from', 'ratoon/kept-a'])
+    commitInSlot('slot-1', 'b.txt', 'b\n', 'draft B')
+    expect((await abandon(c, 'kept-b', ['--keep-branch'])).status).toBe(0)
+
+    const fromA = gitOut(c.repo, 'rev-parse', 'ratoon/kept-a')
+    const back = await start(c, 'kept-b', [
+      '--resume',
+      '--path',
+      slotDir(c, 'slot-1'),
+      '--json',
+    ])
+    expect(back.status, back.stderr).toBe(0)
+    expect(JSON.parse(back.stdout)).toMatchObject({
+      from: 'ratoon/kept-a',
+      fromSha: fromA,
+    })
+
+    const missing = await finish('kept-b')
+    expect(missing.status).toBe(1)
+    expect(missing.stderr).toContain('ratoon/kept-b is a stack on ratoon/kept-a')
+    expect(missing.stderr).toContain('--include-stack')
+    expect(missing.stderr).toContain('--skip-stack')
+
+    const skipped = await finish('kept-b', ['--skip-stack'])
+    expect(skipped.status, skipped.stdout + skipped.stderr).toBe(0)
+    expect(gitOut(c.repo, 'show', 'master:b.txt')).toBe('b')
+    expect(() => gitOut(c.repo, 'show', 'master:a.txt')).toThrow()
+  })
+
+  it('--include-stack after abandon --keep-branch and resume lands A and B together', async () => {
+    await start(c, 'inc-a')
+    commitInSlot('slot-0', 'a.txt', 'a\n', 'draft A')
+    await start(c, 'inc-b', ['--from', 'ratoon/inc-a'])
+    commitInSlot('slot-1', 'b.txt', 'b\n', 'draft B')
+    expect((await abandon(c, 'inc-b', ['--keep-branch'])).status).toBe(0)
+
+    const back = await start(c, 'inc-b', [
+      '--resume',
+      '--path',
+      slotDir(c, 'slot-1'),
+      '--json',
+    ])
+    expect(back.status, back.stderr).toBe(0)
+    expect(JSON.parse(back.stdout)).toMatchObject({ from: 'ratoon/inc-a' })
+
+    const landed = await finish('inc-b', ['--include-stack'])
+    expect(landed.status, landed.stdout + landed.stderr).toBe(0)
+    expect(gitOut(c.repo, 'show', 'master:a.txt')).toBe('a')
+    expect(gitOut(c.repo, 'show', 'master:b.txt')).toBe('b')
+    expect(gitOut(c.repo, 'rev-list', '--count', 'master')).toBe('2')
+  })
+
+  it('drops a kept start point when a fresh task reuses the parked slot', async () => {
+    const fork = gitOut(c.repo, 'rev-parse', 'master')
+    writeFile(path.join(c.repo, 'later.txt'), 'later\n')
+    await commitAll(c.repo, 'advance main')
+    await start(c, 'old-stack', ['--from', fork])
+    expect((await abandon(c, 'old-stack', ['--keep-branch'])).status).toBe(0)
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'from'))).toBe(true)
+
+    const fresh = await start(c, 'fresh-task', ['--json'])
+    expect(fresh.status, fresh.stderr).toBe(0)
+    expect(JSON.parse(fresh.stdout)).toMatchObject({ from: '', fromSha: '' })
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'from'))).toBe(false)
+  })
+
+  it('does not carry a kept start point onto another branch resumed into the slot', async () => {
+    const fork = gitOut(c.repo, 'rev-parse', 'master')
+    writeFile(path.join(c.repo, 'later.txt'), 'later\n')
+    await commitAll(c.repo, 'advance main')
+    await start(c, 'kept-record', ['--from', fork])
+    expect((await abandon(c, 'kept-record', ['--keep-branch'])).status).toBe(0)
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'from'))).toBe(true)
+
+    gitOut(c.repo, 'branch', 'ratoon/other', 'master')
+    const back = await start(c, 'other', [
+      '--resume',
+      '--path',
+      slotDir(c, 'slot-0'),
+      '--json',
+    ])
+    expect(back.status, back.stderr).toBe(0)
+    expect(JSON.parse(back.stdout)).toMatchObject({
+      branch: 'ratoon/other',
+      from: '',
+      fromSha: '',
+    })
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'from'))).toBe(false)
   })
 
   it('refuses a target another worktree is standing on, before squashing anything', async () => {
@@ -682,8 +809,8 @@ describe('ratoon finish', () => {
     expect(result.stderr).toContain('is checked out in another worktree')
     expect(result.stderr).toContain('v2-checkout')
     expect(result.stdout).not.toContain('[1/4]')
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/blocked-into')).toContain('feature/blocked-into')
-    expect(gitOut(c.repo, 'show', '--format=%s', '-s', 'feature/blocked-into')).toBe('add feature')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/blocked-into')).toContain('ratoon/blocked-into')
+    expect(gitOut(c.repo, 'show', '--format=%s', '-s', 'ratoon/blocked-into')).toBe('add feature')
     expect(slotState()).toMatchObject({ busy: true, task: 'blocked-into' })
   })
 
@@ -704,7 +831,7 @@ describe('ratoon finish', () => {
       expect(() => gitOut(c.repo, 'show-ref', '--verify', `refs/heads/${ref}`)).toThrow()
     }
 
-    expect(gitOut(c.repo, 'show-ref', '--verify', 'refs/heads/feature/not-a-branch')).toContain('feature/not-a-branch')
+    expect(gitOut(c.repo, 'show-ref', '--verify', 'refs/heads/ratoon/not-a-branch')).toContain('ratoon/not-a-branch')
     expect(slotState()).toMatchObject({ busy: true, task: 'not-a-branch' })
   })
 
@@ -732,19 +859,19 @@ describe('ratoon finish', () => {
     expect(slotState()).toMatchObject({ busy: false })
   })
 
-  it('refuses --base altogether, so a start flag cannot pass for a landing one', async () => {
+  it('refuses --from, so a start flag cannot pass for a landing one', async () => {
     gitOut(c.repo, 'checkout', '-b', 'v2')
-    await start(c, 'base-on-finish', ['--base', 'master'])
+    await start(c, 'from-on-finish', ['--from', 'master'])
     commitInSlot('slot-0', 'feature.txt', 'hello\n', 'add feature')
 
-    // the same --base a reader could copy over from `start`
-    const result = await finish('base-on-finish', ['--base', 'master'])
+    // the same --from a reader could copy over from `start`
+    const result = await finish('from-on-finish', ['--from', 'master'])
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('unknown option --base')
+    expect(result.stderr).toContain('unknown option --from')
 
     // rejected before anything was touched: branch kept, slot still claimed
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/base-on-finish')).toContain('feature/base-on-finish')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/from-on-finish')).toContain('ratoon/from-on-finish')
     expect(() => gitOut(c.repo, 'show', 'v2:feature.txt')).toThrow()
-    expect(slotState()).toMatchObject({ busy: true, task: 'base-on-finish' })
+    expect(slotState()).toMatchObject({ busy: true, task: 'from-on-finish' })
   })
 })

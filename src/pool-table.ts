@@ -1,6 +1,6 @@
 import type { PoolSlot } from './state.ts'
 import type { PoolColumn, SlotView } from './types.ts'
-import { isFree } from './state.ts'
+import { isFree, taskOf } from './state.ts'
 
 type SlotState = SlotView['state']
 
@@ -15,7 +15,7 @@ export interface PoolFacts {
 }
 
 /** The read-only view a plugin command gets, and the one a column's `cell` receives. */
-export function slotViews(pool: readonly PoolSlot[]): SlotView[] {
+export function slotViews(pool: readonly PoolSlot[], branchPrefix = 'ratoon/'): SlotView[] {
   return pool.map((slot) => {
     const state: SlotState = isFree(slot)
       ? 'free'
@@ -25,7 +25,7 @@ export function slotViews(pool: readonly PoolSlot[]): SlotView[] {
     return {
       dir: slot.dir,
       path: slot.path,
-      task: slot.task,
+      task: taskOf(slot.branch, branchPrefix),
       branch: slot.branch,
       worktree: slot.worktree,
       missing: slot.missing,
@@ -60,12 +60,7 @@ export function renderPoolTable(facts: PoolFacts, columns: readonly PoolColumn[]
     ? `${poolLine}\n  pool path set in ${origin}\n`
     : `${poolLine}\n`)
 
-  const slots = slotViews(facts.pool)
-  const prefix = facts.branchPrefix ?? 'feature/'
-  const taskOf = (branch: string): string =>
-    branch.startsWith(prefix)
-      ? branch.slice(prefix.length)
-      : ''
+  const slots = slotViews(facts.pool, facts.branchPrefix)
   const header = [
     'SLOT',
     'STATUS',
@@ -75,7 +70,7 @@ export function renderPoolTable(facts: PoolFacts, columns: readonly PoolColumn[]
   const rows = slots.map(slot => [
     slot.dir,
     slot.state,
-    slot.task || taskOf(slot.branch) || '—',
+    slot.task || '—',
     ...columns.map(column => column.cell(slot)),
   ])
 

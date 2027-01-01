@@ -14,6 +14,9 @@ export interface Layout {
   configuredBy: string
 }
 
+/** `cwd` is not inside a git repository (or does not exist). Callers may fall back to their own. */
+export class NotRepoError extends Error {}
+
 /**
  * Where the default pool lives: one base for the machine, under the XDG data directory — the same
  * convention nub and opencode follow, Windows included. Not a cache directory: a slot holds
@@ -143,7 +146,7 @@ async function mainRepoOf(cwd: string): Promise<string> {
   ])
   const [top = '', gitDir = '', commonDir = ''] = paths.stdout.trim().split('\n')
   if (paths.status !== 0 || top === '') {
-    throw new Error(
+    throw new NotRepoError(
       `not inside a git repository: ${cwd}\n`
       + 'run ratoon from inside the repository you want to manage.',
     )
@@ -164,16 +167,16 @@ async function mainRepoOf(cwd: string): Promise<string> {
   return path.resolve(first.slice('worktree '.length).trim())
 }
 
-/** `--base` wins; otherwise master, then main. `start` is the only command that can name one. */
-export async function resolveBaseRef(given: string | undefined, mainDir: string): Promise<string> {
+/** `--from` wins; otherwise master, then main. `start` is the only command that can name one. */
+export async function resolveStartRef(given: string | undefined, mainDir: string): Promise<string> {
   if (given !== undefined) {
     if (!await refExists(mainDir, given))
-      throw new Error(`base ref not found: ${given}`)
+      throw new Error(`start ref not found: ${given}`)
     return given
   }
   for (const candidate of ['master', 'main']) {
     if (await refExists(mainDir, candidate))
       return candidate
   }
-  throw new Error(`no base branch (master/main) found in ${mainDir} — pass --base <ref>`)
+  throw new Error(`no base branch (master/main) found in ${mainDir} — pass --from <ref>`)
 }

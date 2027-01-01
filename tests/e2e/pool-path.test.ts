@@ -91,7 +91,7 @@ describe('a pool under a base directory', () => {
     expect(result.status).toBe(0)
     expect(result.stdout).toContain(`pool: ${pool}`)
     expect(result.stdout).toContain('pool path set in')
-    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+feature\/alpha/)
+    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+ratoon\/alpha/)
   })
 
   it('finishes a task when the command runs from the external slot', async () => {
@@ -188,7 +188,7 @@ describe('a pool under a base directory', () => {
     // An upgrade looks the other way round: a 0.3.x slot sits directly under the base, holding a
     // branch. It is outside the mirrored pool now, so start must stop instead of stranding it.
     const oldSlot = path.join(c.repo, '.ratoon', 'worktrees', 'slot-0')
-    gitOut(c.repo, 'worktree', 'add', '-q', '-b', 'feature/legacy', oldSlot, 'master')
+    gitOut(c.repo, 'worktree', 'add', '-q', '-b', 'ratoon/legacy', oldSlot, 'master')
     const second = await start(c, 'beta')
     expect(second.status).toBe(1)
     expect(second.stderr).toContain('git still has ratoon slots outside')

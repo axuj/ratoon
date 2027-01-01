@@ -21,7 +21,7 @@ Recovery, in order:
 
 1. `git worktree list` — every slot path under `<repo>/.ratoon/worktrees/` and the branch it holds.
    A slot listed as `(detached HEAD)` is parked and needs nothing.
-2. Land or throw away each busy one: `feature/<task>` merged by hand, or the 0.3.x CLI reinstalled
+2. Land or throw away each busy one: `ratoon/<task>` merged by hand, or the 0.3.x CLI reinstalled
    temporarily for `ratoon finish <task> -m "…"`.
 3. Copy out anything worth keeping from `.ratoon/worktrees/.state/` — notes and install
    fingerprints. They do not survive the cleanup.
@@ -32,6 +32,14 @@ Recovery, in order:
 
 `git config ratoon.poolPath .ratoon` keeps the pool under `.ratoon/`. The mirror still nests, so the
 pool becomes `<repo>/.ratoon/<drive>/<repo path>` — not the old `.ratoon/worktrees/`.
+
+## 0.4.1 and earlier wrote `.state/<slot>/base`
+
+Newer versions store a recorded start point in `.state/<slot>/from`, with the owning branch as a
+third column; `start --resume` also binds a record that has no branch column yet. The older
+`.state/<slot>/base` file is still read when `from` is absent, and is replaced or cleared the next
+time that slot is started, resumed, finished or abandoned — no manual migration is needed. The old
+stored `task` file is ignored; the branch checked out in the slot is the identity.
 
 ## Notes
 

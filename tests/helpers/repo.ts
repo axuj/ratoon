@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { poolForRepo } from '../../src/layout.ts'
 import { run } from '../../src/shell.ts'
+import { taskOf } from '../../src/state.ts'
 
 const CLI = fileURLToPath(new URL('../../src/cli.ts', import.meta.url))
 
@@ -244,22 +245,28 @@ export function readRootFile(repo: Repo, rel: string): string {
   return readFileSync(path.join(repo.pool, rel), 'utf8')
 }
 
-/** Whatever the slot is currently working on, "" when it is free. */
+/** The slot's display name, derived from its branch — "" when it is parked. */
 export function slotTask(repo: Repo, dir = 'slot-0'): string {
-  try {
-    return readFileSync(path.join(repo.pool, '.state', dir, 'task'), 'utf8').trim()
-  }
-  catch {
-    return ''
-  }
+  return taskOf(slotBranch(repo, dir))
 }
 
-/** The branch checked out in the slot, "" when it is parked (detached). */
+/** The branch the slot stands on, "" when parked — a paused rebase still knows its branch. */
 export function slotBranch(repo: Repo, dir = 'slot-0'): string {
+  const slot = slotDir(repo, dir)
   try {
-    return gitOut(slotDir(repo, dir), 'symbolic-ref', '--short', 'HEAD')
+    return gitOut(slot, 'symbolic-ref', '--short', 'HEAD')
   }
   catch {
+    // mid-rebase HEAD is detached; git keeps the branch it came from in the rebase state
+    for (const backend of ['rebase-merge', 'rebase-apply']) {
+      try {
+        const file = gitOut(slot, 'rev-parse', '--git-path', `${backend}/head-name`)
+        const name = readFileSync(path.resolve(slot, file), 'utf8').trim()
+        if (name.startsWith('refs/heads/'))
+          return name.slice('refs/heads/'.length)
+      }
+      catch {}
+    }
     return ''
   }
 }
@@ -276,7 +283,6 @@ export function slotDirs(repo: Repo): string[] {
 /** Park a slot the way `finish` does, without merging — enough to make it reusable again. */
 export function parkSlot(repo: Repo, dir = 'slot-0'): void {
   gitOut(slotDir(repo, dir), 'checkout', '--detach', 'master')
-  rmSync(path.join(repo.pool, '.state', dir, 'task'), { force: true })
   rmSync(path.join(repo.pool, '.state', dir, 'busy'), { force: true })
 }
 

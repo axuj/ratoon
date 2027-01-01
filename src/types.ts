@@ -9,8 +9,10 @@ export interface HookContext {
   slotDir: string
   branch: string
   task: string
-  /** `start`: the ref the branch was cut from. `finish`: the branch the work lands on. */
-  base: string
+  /** `start`: the ref the branch was cut from. `finish`: the recorded start point, or the target. */
+  from: string
+  /** `finish` only: the branch the work is landing on — `--into`, or the main worktree's checked-out one. */
+  target?: string
 }
 
 export type LifecycleHook = (ctx: HookContext) => unknown | Promise<unknown>
@@ -19,6 +21,7 @@ export type LifecycleHook = (ctx: HookContext) => unknown | Promise<unknown>
 export interface SlotView {
   dir: string
   path: string
+  /** the display name derived from the branch: `ratoon/x` is `x`, `t3/x` is `t3/x` */
   task: string
   branch: string
   worktree: boolean
@@ -85,6 +88,13 @@ export interface Plugin {
   onBeforeCheckout?: LifecycleHook
   /** `start`, after the checkout and `git clean -fd` */
   onStart?: LifecycleHook
+  /**
+   * This plugin's `onStart` is expensive and idempotent — an install, a build — so a caller may
+   * leave it for later with `start --defer-setup`. The name is recorded in
+   * `.state/<slot>/deferred`; `ratoon setup` runs just those, and `finish` refuses until it has.
+   * False for everything else: the slot is not handed over complete without it.
+   */
+  deferrable?: boolean
   /** `finish`, before the dirty check */
   onFinish?: LifecycleHook
   /** extra top-level `ratoon` commands; a name already in use is skipped */

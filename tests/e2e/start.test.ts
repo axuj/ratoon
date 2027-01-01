@@ -48,12 +48,193 @@ describe('ratoon start', () => {
     const result = await start(c, 'alpha')
     expect(result.status).toBe(0)
 
+    expect(result.stdout).toContain('[3/3] slot slot-0 ready (new)')
+    expect(result.stdout).toContain('branch  : ratoon/alpha')
+    expect(result.stdout).toContain(`worktree: ${slotDir(c, 'slot-0')}`)
+    expect(result.stdout).toContain('from    : master')
+    expect(hooksLine(result.stdout)).toBe('plugins : loaded (no plugins)')
+
     expect(slotDirs(c)).toEqual(['slot-0'])
     expect(slotTask(c)).toBe('alpha')
-    expect(slotBranch(c)).toBe('feature/alpha')
+    expect(slotBranch(c)).toBe('ratoon/alpha')
 
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/alpha')).toContain('feature/alpha')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/alpha')).toContain('ratoon/alpha')
     expect(gitStatus(slotDir(c, 'slot-0'))).toEqual([])
+  })
+
+  it('prints one JSON object with --json — no step log, no summary, no hint', async () => {
+    // The shape is a contract (docs/scripting.md), and this assertion is what keeps it honest:
+    // a field may be added here, never renamed or dropped without changing that page too.
+    const result = await start(c, 'json-task', ['--json'])
+    expect(result.status, result.stderr).toBe(0)
+
+    const parsed = JSON.parse(result.stdout)
+    expect(parsed).toEqual({
+      protocol: 1,
+      slot: 'slot-0',
+      path: slotDir(c, 'slot-0'),
+      branch: 'ratoon/json-task',
+      from: '',
+      fromSha: '',
+      task: 'json-task',
+      root: c.pool,
+      created: true,
+      resumed: false,
+      deferred: [],
+    })
+    expect(result.stdout).not.toContain('[1/3]')
+    expect(result.stdout).not.toContain('branch  :')
+    // the one object is the whole document, newline-terminated
+    expect(result.stdout.trimEnd().split('\n')).toHaveLength(1)
+  })
+
+  it('reports a reused slot in JSON without claiming a directory was created', async () => {
+    await start(c, 'json-first')
+    parkSlot(c)
+
+    const result = await start(c, 'json-second', ['--json'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      slot: 'slot-0',
+      task: 'json-second',
+      created: false,
+    })
+  })
+
+  it('keeps a hook\'s stdout off the JSON document', async () => {
+    writeHooks(c, NOISY)
+
+    const result = await start(c, 'json-quiet', ['--json'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(() => JSON.parse(result.stdout)).not.toThrow()
+    expect(result.stdout).not.toContain('noisy hook output')
+    // not lost either: human text belongs on stderr while the document is being built
+    expect(result.stderr).toContain('noisy hook output')
+  })
+
+  it('keeps npmInstall output off the JSON document', async () => {
+    writeFile(path.join(c.repo, 'marker.lock'), '')
+    await commitAll(c.repo, 'add fake lockfile')
+    writeHooks(c, `import { npmInstall } from './plugins/npm-install.ts'
+
+export default [npmInstall({
+  managers: [['marker.lock', 'node']],
+  args: ['-e', 'console.log("CHILD-LEAK")'],
+})]
+`)
+
+    const result = await start(c, 'json-install', ['--json'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(() => JSON.parse(result.stdout)).not.toThrow()
+    expect(result.stdout.trimEnd().split('\n')).toHaveLength(1)
+    expect(result.stdout).not.toContain('CHILD-LEAK')
+    // forwarded output stays visible on stderr instead of being dropped
+    expect(result.stderr).toContain('CHILD-LEAK')
+  })
+
+  it('leaves stdout empty when a JSON start fails', async () => {
+    await start(c, 'occupier')
+    parkSlot(c)
+    writeHooks(c, FAIL_ON_START)
+
+    const result = await start(c, 'victim', ['--json'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain('plugin "boom" failed in onStart')
+  })
+
+  it('--from records the start point by default, so finish asks how to land it', async () => {
+    const forkPoint = gitOut(c.repo, 'rev-parse', 'master')
+    writeFile(path.join(c.repo, 'after.txt'), 'later\n')
+    await commitAll(c.repo, 'advance main')
+
+    const result = await start(c, 'from-old', ['--from', forkPoint])
+    expect(result.status, result.stderr).toBe(0)
+    expect(gitOut(c.repo, 'rev-parse', 'ratoon/from-old')).toBe(forkPoint)
+    // naming a start point by hand is the stacked case, so it is written down
+    expect(readFileSync(path.join(c.pool, '.state', 'slot-0', 'from'), 'utf8'))
+      .toBe(`${forkPoint}\t${forkPoint}\tratoon/from-old\n`)
+
+    writeFile(path.join(slotDir(c, 'slot-0'), 'task.txt'), 'work\n')
+    gitOut(slotDir(c, 'slot-0'), 'add', 'task.txt')
+    gitOut(slotDir(c, 'slot-0'), 'commit', '-m', 'task work')
+
+    // a record is a question, never a guess: finish refuses until it is answered
+    const guessed = await finish(c, 'from-old', ['-m', 'feat: from old'])
+    expect(guessed.status).toBe(1)
+    expect(guessed.stderr).toContain('--skip-stack')
+
+    const landed = await finish(c, 'from-old', ['-m', 'feat: from old', '--skip-stack'])
+    expect(landed.status, `stdout:\n${landed.stdout}\nstderr:\n${landed.stderr}`).toBe(0)
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/from-old')).toBe('')
+  })
+
+  it('--no-stack cuts there and leaves finish nothing to ask', async () => {
+    const forkPoint = gitOut(c.repo, 'rev-parse', 'master')
+    writeFile(path.join(c.repo, 'after.txt'), 'later\n')
+    await commitAll(c.repo, 'advance main')
+
+    const result = await start(c, 'tool-cut', ['--from', forkPoint, '--no-stack'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(gitOut(c.repo, 'rev-parse', 'ratoon/tool-cut')).toBe(forkPoint)
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'from'))).toBe(false)
+
+    writeFile(path.join(slotDir(c, 'slot-0'), 'task.txt'), 'work\n')
+    gitOut(slotDir(c, 'slot-0'), 'add', 'task.txt')
+    gitOut(slotDir(c, 'slot-0'), 'commit', '-m', 'task work')
+
+    // no record, so no choice is demanded
+    const landed = await finish(c, 'tool-cut', ['-m', 'feat: tool cut'])
+    expect(landed.status, `stdout:\n${landed.stdout}\nstderr:\n${landed.stderr}`).toBe(0)
+  })
+
+  it('reports the recorded start point in the JSON shape', async () => {
+    const forkPoint = gitOut(c.repo, 'rev-parse', 'master')
+    const result = await start(c, 'from-json', ['--from', forkPoint, '--json'])
+    expect(result.status, result.stderr).toBe(0)
+
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      from: forkPoint,
+      fromSha: forkPoint,
+    })
+  })
+
+  it('reports no start point when --no-stack was given', async () => {
+    const forkPoint = gitOut(c.repo, 'rev-parse', 'master')
+    const result = await start(c, 'tool-json', [
+      '--from',
+      forkPoint,
+      '--no-stack',
+      '--json',
+    ])
+    expect(result.status, result.stderr).toBe(0)
+
+    // cut there, but carrying nothing: finish has no question, and the reply says so
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      from: '',
+      fromSha: '',
+    })
+  })
+
+  it('refuses --base, the flag --from replaced', async () => {
+    const result = await start(c, 'old-name', ['--base', 'master'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('unknown option --base')
+    expect(slotDirs(c)).toEqual([])
+  })
+
+  it('refuses --no-base, which citty reads as base = false', async () => {
+    const result = await start(c, 'old-switch', ['--from', 'master', '--no-base'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('unknown option --no-base')
+    expect(slotDirs(c)).toEqual([])
+  })
+
+  it('refuses --no-stack without a start point to leave out', async () => {
+    const result = await start(c, 'nothing-to-skip', ['--no-stack'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('--no-stack needs --from <ref>')
+    expect(slotDirs(c)).toEqual([])
   })
 
   it('reads the hooks from the main working tree — the slot carries no copy', async () => {
@@ -203,7 +384,7 @@ describe('ratoon start', () => {
     expect(result.stderr).toContain('start boom')
 
     expect(slotDirs(c)).toEqual(['slot-0'])
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/victim')).toBe('')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/victim')).toBe('')
     expect(slotTask(c)).toBe('occupier')
   })
 
@@ -217,7 +398,7 @@ describe('ratoon start', () => {
     expect(result.stderr).toContain('plugin "boom" failed in onStart')
 
     expect(slotTask(c)).toBe('')
-    expect(gitOut(c.repo, 'branch', '--list', 'feature/victim')).toBe('')
+    expect(gitOut(c.repo, 'branch', '--list', 'ratoon/victim')).toBe('')
     // parked back at the base ref instead of being left on a dead branch
     expect(gitOut(slotDir(c, 'slot-0'), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD')
     expect(gitOut(slotDir(c, 'slot-0'), 'rev-parse', 'HEAD')).toBe(gitOut(c.repo, 'rev-parse', 'master'))
@@ -254,7 +435,7 @@ describe('ratoon start', () => {
       slotBranch(c, 'slot-0'),
       slotBranch(c, 'slot-1'),
     ].sort())
-      .toEqual(['feature/first', 'feature/second'])
+      .toEqual(['ratoon/first', 'ratoon/second'])
   })
 
   it('runs onBeforeCheckout outside the lock, so another task can claim a slot meanwhile', async () => {
@@ -282,7 +463,7 @@ describe('ratoon start', () => {
 
     const again = await start(c, 'dupe')
     expect(again.status).toBe(1)
-    expect(again.stderr).toContain('branch feature/dupe already exists')
+    expect(again.stderr).toContain('branch ratoon/dupe already exists')
     expect(slotDirs(c)).toHaveLength(1)
   })
 
@@ -325,7 +506,7 @@ export default [{
     const result = await start(c, 'logged')
 
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('[1/3] creating new slot slot-0 for feature/logged')
+    expect(result.stdout).toContain('[1/3] creating new slot slot-0 for ratoon/logged')
     expect(result.stdout).toContain('[2/3] onStart')
     expect(result.stdout).toContain('[3/3] slot slot-0 ready (new)')
     expect(hooksLine(result.stdout)).toBe('plugins : loaded (marker)')
@@ -336,7 +517,7 @@ export default [{
     writeFile(path.join(slotDir(c, 'slot-0'), 'uncommitted.txt'), 'live work\n')
 
     // The realistic way a slot's state disappears: `.state/` is deleted or restored from an old
-    // backup. The worktree is still on feature/alpha with uncommitted work in it, and nothing may
+    // backup. The worktree is still on ratoon/alpha with uncommitted work in it, and nothing may
     // reuse, park or delete it on the strength of a missing file.
     rmSync(path.join(c.pool, '.state', 'slot-0'), { recursive: true, force: true })
 
@@ -344,9 +525,9 @@ export default [{
     expect(result.status, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0)
 
     // beta went to the next free *name*, and alpha's slot is exactly as it was left
-    expect(result.stdout).toContain('[1/3] creating new slot slot-1 for feature/beta')
+    expect(result.stdout).toContain('[1/3] creating new slot slot-1 for ratoon/beta')
     expect(readFileSync(path.join(slotDir(c, 'slot-0'), 'uncommitted.txt'), 'utf8')).toBe('live work\n')
-    expect(slotBranch(c, 'slot-0')).toBe('feature/alpha')
+    expect(slotBranch(c, 'slot-0')).toBe('ratoon/alpha')
     expect(slotDirs(c)).toEqual(['slot-0', 'slot-1'])
   })
 })

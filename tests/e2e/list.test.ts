@@ -46,8 +46,8 @@ describe('ratoon list', () => {
     expect(result.stdout).toContain('STATUS')
     expect(result.stdout).toContain('slot-0')
     expect(result.stdout).toContain('slot-1')
-    expect(result.stdout).toContain('feature/alpha')
-    expect(result.stdout).toContain('feature/beta')
+    expect(result.stdout).toContain('ratoon/alpha')
+    expect(result.stdout).toContain('ratoon/beta')
     expect(result.stdout).toContain('2 slot(s) · 2 busy · 0 free')
   })
 
@@ -58,7 +58,7 @@ describe('ratoon list', () => {
     expect(result.status).toBe(0)
     expect(result.stdout).toContain(`pool: ${c.pool}`)
     expect(result.stdout).toContain(`repo: ${c.repo}`)
-    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+feature\/alpha/)
+    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+ratoon\/alpha/)
   })
 
   it('finds the pool from inside the repository it manages', async () => {
@@ -67,7 +67,7 @@ describe('ratoon list', () => {
     const result = await ratoon(['list'], { cwd: c.repo })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain(`pool: ${c.pool}`)
-    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+feature\/alpha/)
+    expect(result.stdout).toMatch(/slot-0\s+busy\s+alpha\s+ratoon\/alpha/)
   })
 
   it('finds the pool from a subdirectory of a slot', async () => {
@@ -110,7 +110,7 @@ describe('ratoon list', () => {
     expect(result.status).toBe(0)
     // the pool is the disk: slot-0 is a directory git does not know, so it is not a slot
     expect(result.stdout).toMatch(/slot-0\s+unknown\s+—\s+\(not a git worktree\)/)
-    expect(result.stdout).toMatch(/slot-1\s+busy\s+alpha\s+feature\/alpha/)
+    expect(result.stdout).toMatch(/slot-1\s+busy\s+alpha\s+ratoon\/alpha/)
     expect(result.stdout).toContain('2 slot(s) · 1 busy · 1 unknown · 0 free')
   })
 })

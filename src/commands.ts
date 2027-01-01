@@ -42,7 +42,7 @@ function toCommandDef(
 ): CommandDef {
   const command: CommandDef = {
     meta: { name, description: spec.description },
-    // A plugin declares only the flags it reads. The engine's --base, --into and --branch-prefix
+    // A plugin declares only the flags it reads. The engine's --from, --into and --branch-prefix
     // belong to the commands that use them, so they are not injected into a plugin's command tree.
     args: { ...spec.args } as unknown as ArgsDef,
   }

@@ -13,6 +13,8 @@ it is the contract; this page is the short version.
   per-task files belong.
 - `onFinish(ctx)` — `finish`, before the dirty check.
 - `commands(ctx)` — adds top-level commands to `ratoon` itself.
+- `deferrable: true` on the plugin — marks `onStart` as expensive and idempotent (an install), so
+  `start --defer-setup` leaves it for `ratoon setup`; `finish` refuses until setup has run.
 
 Array order is execution order, independent for each lifecycle:
 
@@ -34,9 +36,9 @@ engine's table.
 
 ## Files a plugin writes
 
-`statePath(ctx, name)` (in `plugins/shared.ts`) → `<pool>/.state/<slot>/<name>`: logs, locks,
-fingerprints. Nothing goes inside the worktree — `finish` refuses a dirty tree and `start` cleans
-one.
+`statePath(ctx, name)` (in `plugins/shared.ts`) → `<pool>/.state/<slot>/<name>`: notes, logs,
+locks, fingerprints. Nothing goes inside the worktree — `finish` refuses a dirty tree and `start`
+cleans one.
 
 ## Shape
 

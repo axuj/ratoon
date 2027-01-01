@@ -116,7 +116,7 @@ describe('the default pool', () => {
 
     gitOut(c.repo, 'clean', '-fdx')
     expect(existsSync(path.join(c.pool, 'slot-0', '.git'))).toBe(true)
-    expect(existsSync(path.join(c.pool, '.state', 'slot-0', 'task'))).toBe(true)
+    expect(existsSync(path.join(c.pool, '.state', 'slot-0'))).toBe(true)
 
     const listed = await ratoon(['list'], { cwd: c.repo })
     expect(listed.status, listed.stderr).toBe(0)

@@ -1,5 +1,6 @@
 import type { NpmInstallOptions } from '../src/plugins/npm-install.ts'
 import type { HookContext } from '../src/types.ts'
+import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -16,8 +17,16 @@ import { taskNotes } from '../src/plugins/task-notes.ts'
 // plugin throws, and a passing run should not print a stack trace.
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
-  const quiet = ((command: unknown, options: unknown) =>
-    actual.spawnSync(command as string, { ...(options as object), stdio: 'pipe' })) as typeof actual.spawnSync
+  const quiet = ((command: unknown, options: unknown) => {
+    const result = actual.spawnSync(command as string, { ...(options as object), stdio: 'pipe' })
+    // the plugin forwards captured output through process.stdout/stderr; empty it here so the
+    // failing installs stay quiet in the test log
+    return {
+      ...result,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }
+  }) as typeof actual.spawnSync
   return { ...actual, spawnSync: quiet }
 })
 
@@ -42,9 +51,9 @@ function ctx(overrides: Partial<HookContext> = {}): HookContext {
     rootDir,
     mainDir: path.join(tmp, 'repo'),
     slotDir,
-    branch: 'feature/x',
+    branch: 'ratoon/x',
     task: 'x',
-    base: 'master',
+    from: 'master',
     ...overrides,
   }
 }
@@ -138,7 +147,7 @@ describe('taskNotes', () => {
     taskNotes().onStart?.(ctx())
     const written = readFileSync(path.join(rootDir, '.state', 'slot-0', 'TASK.md'), 'utf8')
     expect(written).toContain('TASK: x')
-    expect(written).toContain('feature/x')
+    expect(written).toContain('ratoon/x')
     expect(written).toContain(slotDir)
     // gates in front of whoever opens the sheet; progress belongs in the draft commits
     expect(written).toContain('## Goal')
@@ -234,6 +243,10 @@ describe('copyLocalFiles', () => {
 })
 
 describe('npmInstall', () => {
+  it('declares its onStart deferrable — a caller may install after taking the slot', () => {
+    expect(npmInstall().deferrable).toBe(true)
+  })
+
   it('does nothing at all for a non-JS project', async () => {
     await npmInstall(OFFLINE).onStart?.(ctx())
 

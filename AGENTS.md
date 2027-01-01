@@ -27,6 +27,13 @@ a subprocess, so a full run takes minutes — while iterating, run only what you
 `npx vitest run tests/e2e/finish.test.ts`, narrowed further with `-t "<case name>"`. Typecheck and
 lint the files you edited. Save the full suite for the point where the change is done.
 
+## Machine-facing contract
+
+`docs/scripting.md` is what programs call ratoon by: the `--json` object, the `--from`/`--no-stack`
+pair, the `abandon` locators, and the exit codes. Nothing generates it, so a change to those shapes
+changes three places — the code, that file, and the tests that pin them (`tests/e2e/start.test.ts`
+for the object, the e2e suites for the exit codes). A field is added, never renamed or removed.
+
 ## Releasing
 
 A version bump is a `:bookmark: chore: release X` commit on master. Push master and

@@ -1,18 +1,12 @@
 import type { FinishOptions } from './cli.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { PausedError } from './errors.ts'
-import { branchExists, checkedOutAt, currentBranch, isAncestor, mergeBaseOf, park, rebaseInProgress, revOf, squashCommits } from './git.ts'
+import { PausedError, wrapError } from './errors.ts'
+import { branchExists, checkedOutAt, currentBranch, headMessage, isAncestor, mergeBaseOf, park, rebaseInProgress, revOf, squashCommits, standingElsewhere } from './git.ts'
 import { describeHooks, loadHooks } from './hooks.ts'
 import { layoutOf } from './layout.ts'
 import { exec, run } from './shell.ts'
-import { claim, claimOn, clearTask, poolSummary, release, scanPool, slotForTask } from './state.ts'
-
-function message(err: unknown): string {
-  return err instanceof Error
-    ? err.message
-    : String(err)
-}
+import { branchNamed, claim, claimOn, clearSlot, poolSummary, release, scanPool, taskOf } from './state.ts'
 
 /** The one line git used to say no — the rest of its output is progress and hints. */
 function refusal(detail: string): string {
@@ -123,24 +117,15 @@ interface LandingTarget {
 }
 
 /**
- * One sentence for a branch another worktree is standing on. It carries the facts only we have —
- * which ref, which directory, and that nothing landed — and no remedy: `git worktree prune` and
- * `checkout --detach` are both right, depending on whether that directory still exists.
- */
-function standingElsewhere(ref: string, where: string): string {
-  return `${ref} is checked out in another worktree (${where}) — git will not move it, nothing was landed`
-}
-
-/**
- * A task cut from `--base` cannot have its landing decided for it: the base snapshot may or may
+ * A task cut from a recorded `--from` cannot have its landing decided for it: the stack may or may
  * not belong in this commit, and the two readings are indistinguishable after a squash. Name both
  * choices and change nothing until one is passed.
  */
-function baseChoice(branch: string, baseRef: string, baseSha: string): string {
-  return `${branch} branches from ${baseRef} @ ${baseSha.slice(0, 7)}.\n\n`
+function stackChoice(branch: string, from: string, fromSha: string): string {
+  return `${branch} is a stack on ${from} @ ${fromSha.slice(0, 7)}.\n\n`
     + 'Choose one:\n'
-    + `  --include-base   land ${baseRef} + ${branch} as one commit\n`
-    + `  --skip-base      land only ${branch}'s changes\n\n`
+    + `  --include-stack   land ${from} + ${branch} as one commit\n`
+    + `  --skip-stack      land only ${branch}'s changes\n\n`
     + 'nothing was changed.'
 }
 
@@ -184,12 +169,12 @@ interface FinishContext {
   target: string
   /** the target is checked out in the main worktree, so it is advanced by a merge */
   checkedOut: boolean
-  /** the ref `start --base` named, "" for an ordinary task */
-  baseRef: string
+  /** the ref a recorded `start --from` named, "" for an ordinary task */
+  from: string
   /** that ref's commit at start, "" for an ordinary task */
-  baseSha: string
-  /** what this landing owns; absent for a task that was not started with `--base` */
-  baseMode: FinishOptions['baseMode']
+  fromSha: string
+  /** what this landing owns; absent for a task with no recorded start point */
+  stackMode: FinishOptions['stackMode']
   root: string
   mainDir: string
   /** the title the landing commit will carry — typed by the caller, never derived */
@@ -200,68 +185,88 @@ interface FinishContext {
   worktreeDir: string
 }
 
-/** Commits the task branch has that the base does not; 0 when there is no such branch. */
-async function commitsAhead(mainDir: string, base: string, branch: string): Promise<string[]> {
+/** Commits the task branch has that the target does not; 0 when there is no such branch. */
+async function commitsAhead(mainDir: string, target: string, branch: string): Promise<string[]> {
   const listed = await exec('git', [
     '-C',
     mainDir,
     'log',
     '--format=%s',
-    `${base}..${branch}`,
+    `${target}..${branch}`,
   ])
   return listed.stdout.split('\n').map(line => line.trim()).filter(Boolean)
 }
 
 /**
- * The recorded base as the branch actually carries it. A manual rebase onto a newer tip moves the
- * fork point forward, so the base ref wins while it is still an ancestor; the recorded sha is the
- * fallback once landing deleted that ref.
+ * The recorded start point as the branch actually carries it. A manual rebase onto a newer tip
+ * moves the fork point forward, so the ref wins while it is still an ancestor; the recorded sha is
+ * the fallback once landing deleted that ref.
  */
-async function ownBase(worktreeDir: string, baseRef: string, baseSha: string): Promise<string> {
-  if (baseRef !== '' && await isAncestor(worktreeDir, baseRef, 'HEAD')) {
-    const fork = await mergeBaseOf(worktreeDir, baseRef)
+async function ownFrom(worktreeDir: string, from: string, fromSha: string): Promise<string> {
+  if (from !== '' && await isAncestor(worktreeDir, from, 'HEAD')) {
+    const fork = await mergeBaseOf(worktreeDir, from)
     if (fork !== '')
       return fork
   }
-  if (baseSha !== '' && await isAncestor(worktreeDir, baseSha, 'HEAD'))
-    return baseSha
+  if (fromSha !== '' && await isAncestor(worktreeDir, fromSha, 'HEAD'))
+    return fromSha
   throw new Error(
-    `the recorded base ${baseRef} @ ${baseSha.slice(0, 7)} is not an ancestor of this branch — `
-    + 'rebase the task onto its base, then run finish again (or land it with --include-base)',
+    `the recorded start point ${from} @ ${fromSha.slice(0, 7)} is not an ancestor of this branch — `
+    + 'rebase the task onto it, then run finish again (or land it with --include-stack)',
   )
 }
 
 export async function runFinish(opts: FinishOptions, task: string, title: string): Promise<void> {
   const layout = await layoutOf()
   const { root, mainDir } = layout
-  const branch = `${opts.branchPrefix}${task}`
+  // A branch is the slot's identity, so an exact branch wins; a bare task name is the branch
+  // `start` would have made for it. The same rule `start` applies, read backwards.
+  const wanted = await branchNamed(mainDir, task, opts.branchPrefix)
 
   try {
     // Reading the pool needs no lock: nothing is shared with another slot, and the only write at
     // the end is this slot's own state directory.
     const pool = await scanPool(root, mainDir)
-    const slot = slotForTask(pool, task, branch)
+    const slot = pool.find(s => s.branch === wanted)
     if (!slot) {
-      const hint = await branchExists(mainDir, branch)
+      const hint = await branchExists(mainDir, wanted)
         ? `\nthe branch exists but no slot has it — \`ratoon abandon ${task}\` drops it, or restore the slot`
         : ''
-      throw new Error(`no slot is working on task ${task} (${branch})\n${poolSummary(pool)}${hint}`)
+      throw new Error(`no slot is working on ${wanted}\n${poolSummary(pool)}${hint}`)
     }
     if (!existsSync(slot.path))
       throw new Error(`worktree directory ${slot.path} does not exist`)
+
+    // A `start --defer-setup` slot still owes its deferred `onStart` (an install). Landing on a
+    // tree whose dependencies were never installed is the one failure nothing afterwards repairs,
+    // so this is a plain failure — exit 1, rerunning finish would not help, `ratoon setup` would.
+    if (slot.deferred.length > 0) {
+      throw new Error(
+        `slot ${slot.dir} still owes deferred setup (${slot.deferred.join(', ')}) — finish refuses until it has run\n`
+        + `run it, then finish again:\n`
+        + `  ratoon setup --path "${slot.path}"`,
+      )
+    }
+
+    // The branch is where it is; the name a plugin and a message show is derived from it. A rebase
+    // paused on a conflict is included: `scanPool` reads it from the rebase state.
+    const branch = slot.branch
+    const name = taskOf(branch, opts.branchPrefix)
 
     // Resolved after the slot lookup: a task no slot holds is answered first, even when the main
     // worktree is detached — CI checks out tags that way.
     const target = await resolveLandingTarget(opts, mainDir)
 
-    // A task cut from --base must say what its landing owns: the base snapshot too, or only its
-    // own changes. After a squash the two are indistinguishable, so this is never inferred. Passing
-    // both flags is refused while argv is read, before any of this runs.
-    const stacked = slot.baseRef !== ''
-    if (stacked && opts.baseMode === undefined)
-      throw new Error(baseChoice(branch, slot.baseRef, slot.baseSha))
-    if (!stacked && opts.baseMode === 'skip')
-      throw new Error(`--skip-base needs a task started with --base; ${task} has no recorded base`)
+    // A task with a recorded start point must say what its landing owns: the stack too, or only
+    // its own changes. After a squash the two are indistinguishable, so this is never inferred.
+    // Passing both flags is refused while argv is read, before any of this runs.
+    const stacked = slot.from !== ''
+    if (stacked && opts.stackMode === undefined)
+      throw new Error(stackChoice(branch, slot.from, slot.fromSha))
+    if (!stacked && opts.stackMode === 'skip')
+      throw new Error(`--skip-stack needs a task started with --from; ${name} has no recorded start point`)
+    if (!stacked && opts.stackMode === 'include')
+      throw new Error(`--include-stack needs a task started with --from; ${name} has no recorded start point`)
 
     // A PR cannot be merged without a title, and neither can this: the landing commit's message is
     // the caller's words, so it is demanded *before* anything is touched — no hooks, no squash, no
@@ -272,14 +277,14 @@ export async function runFinish(opts: FinishOptions, task: string, title: string
     if (ahead.length > 0) {
       throw new Error(
         `finish needs a title — pass -m "<title>", the way a PR needs one:\n`
-        + `  ratoon finish ${task} -m "<title>"\n\n`
+        + `  ratoon finish ${name} -m "<title>"\n\n`
         + `commits on ${branch}:\n${ahead.map(subject => `  ${subject}`).join('\n')}`,
       )
     }
 
     // One command per slot, by exclusive create rather than a queue: two finishes of the same task
     // would otherwise rebase and merge over each other.
-    if (!claim(root, slot.dir, task)) {
+    if (!claim(root, slot.dir)) {
       const holder = claimOn(root, slot.dir)
       throw new PausedError(
         `slot ${slot.dir} is busy (${holder
@@ -291,13 +296,13 @@ export async function runFinish(opts: FinishOptions, task: string, title: string
 
     try {
       await landTask({
-        task,
+        task: name,
         branch,
         target: target.ref,
         checkedOut: target.checkedOut,
-        baseRef: slot.baseRef,
-        baseSha: slot.baseSha,
-        baseMode: opts.baseMode,
+        from: slot.from,
+        fromSha: slot.fromSha,
+        stackMode: opts.stackMode,
         root,
         mainDir,
         title,
@@ -312,17 +317,13 @@ export async function runFinish(opts: FinishOptions, task: string, title: string
   }
   catch (err) {
     // keep the pause: the wrapper must not turn exit 2 into a plain failure
-    const text = `finish failed: ${message(err)}`
-    throw err instanceof PausedError
-      ? new PausedError(text)
-      : new Error(text)
+    throw wrapError('finish failed', err)
   }
 }
 
 async function landTask(ctx: FinishContext): Promise<void> {
-  const { task, branch, target, checkedOut, baseRef, baseSha, baseMode, root, mainDir, title, slotDir, worktreeDir } = ctx
+  const { task, branch, target, checkedOut, from, fromSha, stackMode, root, mainDir, title, slotDir, worktreeDir } = ctx
   console.log(`\n[1/4] verifying ${branch} in ${slotDir}\n`)
-
   // A conflict pauses finish (exit 2) instead of failing it: nothing has been changed, so an agent
   // only has to edit the file and run the same command again. Staging and `--continue` are ours —
   // bare `--continue` would open an editor, and nobody should have to be told to type `git add`.
@@ -369,7 +370,10 @@ async function landTask(ctx: FinishContext): Promise<void> {
     slotDir: worktreeDir,
     branch,
     task,
-    base: target,
+    // at finish the ref that matters is where it lands; the recorded start point is kept when
+    // there is one, and a flat task is anchored at its target
+    from: from || target,
+    target,
   })
   console.log('\n[2/4] onFinish\n')
   const ranHooks = await hooks.run('onFinish')
@@ -407,39 +411,56 @@ async function landTask(ctx: FinishContext): Promise<void> {
   // The message lands exactly as typed; a multi-commit branch is collapsed into it, and every
   // draft message is discarded. No lock is needed: the index is this slot's own.
   //
-  // A task cut from --base that chose `--skip-base` starts at its own fork point; `--include-base`
-  // starts at the target's merge base, so the base snapshot is part of this commit. An ordinary
-  // task has only the merge base.
-  const mode = baseMode === 'skip'
-    ? 'skip-base'
-    : baseMode === 'include'
-      ? 'include-base'
+  // A task with a recorded start point that chose `--skip-stack` starts at its own fork point;
+  // `--include-stack` starts at the target's merge base, so the stack is part of this commit. An
+  // ordinary task has only the merge base.
+  const mode = stackMode === 'skip'
+    ? 'skip-stack'
+    : stackMode === 'include'
+      ? 'include-stack'
       : 'merge-base'
-  const baseLabel = baseRef || target
-  const recorded = baseSha !== ''
-    ? ` @ ${baseSha.slice(0, 7)}`
+  const fromLabel = from || target
+  const recorded = fromSha !== ''
+    ? ` @ ${fromSha.slice(0, 7)}`
     : ''
 
   // A resume completes a rebase this command already started, and the squash ran before it — HEAD
   // is the one landing commit on the target. Recomputing the boundary now would be wrong: in
-  // --skip-base mode the recorded base is no longer an ancestor, by design.
+  // --skip-stack mode the recorded start point is no longer an ancestor, by design.
   if (resumed) {
-    console.log(`  base    : ${baseLabel}${recorded} (${mode})`)
-    console.log(`  commit  : ${title} (squashed before the pause)\n`)
+    // The squash commit was made by the run that paused, with that run's -m. A retry may pass a
+    // different one, and the caller's latest words are the ones that should land — so the message
+    // is amended here, before anything is merged. The tree is untouched, which is why the recorded
+    // start point still means what it meant.
+    const amended = await headMessage(worktreeDir) !== title.trim()
+    if (amended) {
+      await run('git', [
+        '-C',
+        worktreeDir,
+        'commit',
+        '--amend',
+        '-m',
+        title,
+      ])
+    }
+    console.log(`  from    : ${fromLabel}${recorded} (${mode})`)
+    console.log(`  commit  : ${title}${amended
+      ? ' (message updated)'
+      : ' (squashed before the pause)'}\n`)
   }
   else {
-    const from = baseMode === 'skip'
-      ? await ownBase(worktreeDir, baseRef, baseSha)
+    const start = stackMode === 'skip'
+      ? await ownFrom(worktreeDir, from, fromSha)
       : await mergeBaseOf(worktreeDir, target)
-    if (from === '')
+    if (start === '')
       throw new Error(`no common ancestor between ${branch} and ${target} — refusing to land it`)
-    console.log(`  base    : ${baseLabel}${recorded} (${mode})`)
-    console.log(`  squash  : ${from.slice(0, 7)}..HEAD\n`)
+    console.log(`  from    : ${fromLabel}${recorded} (${mode})`)
+    console.log(`  squash  : ${start.slice(0, 7)}..HEAD\n`)
 
-    const collapsed = await squashCommits(worktreeDir, from, title)
+    const collapsed = await squashCommits(worktreeDir, start, title)
     if (collapsed === 0) {
       // Nothing to land: the branch has no commits, or they cancel out. Move the branch to the
-      // target itself — the landing below is then a no-op, and a tree-equal base cannot leave
+      // target itself — the landing below is then a no-op, and a tree-equal start point cannot leave
       // commits from the stack in the landed history. The slot is still cleared and parked.
       await run('git', [
         '-C',
@@ -470,13 +491,13 @@ async function landTask(ctx: FinishContext): Promise<void> {
         throw new Error(`git merge-base --is-ancestor failed (${ancestor.status})`)
       const onTarget = ancestor.status === 0
       const targetSha = await revOf(worktreeDir, target)
-      // Even when the target is already an ancestor, a squash cut from an older base still
-      // carries the base's commits. Rewriting onto the target drops them, leaving the chosen delta.
-      if (!onTarget || from !== targetSha) {
+      // Even when the target is already an ancestor, a squash cut from an older start point still
+      // carries those commits. Rewriting onto the target drops them, leaving the chosen delta.
+      if (!onTarget || start !== targetSha) {
         console.log(onTarget
-          ? `${branch} carries commits before its base — rebasing it onto ${target}\n`
+          ? `${branch} carries commits before its start point — rebasing it onto ${target}\n`
           : `${target} has new commits — rebasing ${branch} onto ${target}\n`)
-        await rebaseStep(worktreeDir, '--onto', target, from)
+        await rebaseStep(worktreeDir, '--onto', target, start)
       }
       else {
         console.log(`${branch} is already on top of ${target}\n`)
@@ -503,7 +524,7 @@ async function landTask(ctx: FinishContext): Promise<void> {
   }
 
   // The last step, and this slot's own state only: no other slot can observe or lose it.
-  clearTask(root, slotDir)
+  clearSlot(root, slotDir)
 
   console.log('\nDone. Slot parked, dependencies kept — the next task switches branches in place.\n')
 }

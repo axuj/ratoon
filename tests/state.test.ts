@@ -7,10 +7,14 @@ import { run } from '../src/shell.ts'
 import {
   claim,
   claimOn,
-  clearTask,
+  clearDeferred,
+  clearSlot,
   pidAlive,
+  readDeferred,
   release,
   scanPool,
+  setDeferred,
+  setFrom,
 } from '../src/state.ts'
 
 let tmp = ''
@@ -61,20 +65,27 @@ describe('scanPool', () => {
   })
 
   it('reads dirs, branches and the per-slot state directory', async () => {
-    await addSlot('slot-0', 'feature/alpha')
+    await addSlot('slot-0', 'ratoon/alpha')
     await addSlot('slot-1')
-    mkdirSync(path.join(root, '.state', 'slot-0'), { recursive: true })
-    writeFileSync(path.join(root, '.state', 'slot-0', 'task'), 'alpha\n')
 
     const pool = await scanPool(root, mainDir)
     expect(pool.map(s => s.dir)).toEqual(['slot-0', 'slot-1'])
     expect(pool[0]).toMatchObject({
-      branch: 'feature/alpha',
-      task: 'alpha',
+      branch: 'ratoon/alpha',
       worktree: true,
       missing: false,
     })
-    expect(pool[1]).toMatchObject({ branch: '', task: '', worktree: true })
+    expect(pool[1]).toMatchObject({ branch: '', worktree: true })
+  })
+
+  it('ignores a task file an older pool left behind', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    mkdirSync(path.join(root, '.state', 'slot-0'), { recursive: true })
+    writeFileSync(path.join(root, '.state', 'slot-0', 'task'), 'stale\n')
+
+    const pool = await scanPool(root, mainDir)
+    // the branch is the identity; a stored task name is not read, not migrated, not trusted
+    expect(pool[0]!.branch).toBe('ratoon/alpha')
   })
 
   it('shows a directory git does not know, and a binding whose directory is gone', async () => {
@@ -100,10 +111,75 @@ describe('scanPool', () => {
   })
 })
 
+describe('recorded start point', () => {
+  it('reads a legacy base file and replaces it when a record is written', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    mkdirSync(path.join(root, '.state', 'slot-0'), { recursive: true })
+    writeFileSync(path.join(root, '.state', 'slot-0', 'base'), `master\t${'b'.repeat(40)}\n`)
+
+    const pool = await scanPool(root, mainDir)
+    expect(pool[0]).toMatchObject({
+      from: 'master',
+      fromSha: 'b'.repeat(40),
+      fromBranch: '',
+    })
+
+    setFrom(root, 'slot-0', 'master', 'c'.repeat(40), 'ratoon/alpha')
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'base'))).toBe(false)
+    expect(readFileSync(path.join(root, '.state', 'slot-0', 'from'), 'utf8'))
+      .toBe(`master\t${'c'.repeat(40)}\tratoon/alpha\n`)
+  })
+
+  it('reads a two-column from record as a record with no branch column', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    mkdirSync(path.join(root, '.state', 'slot-0'), { recursive: true })
+    writeFileSync(path.join(root, '.state', 'slot-0', 'from'), `master\t${'d'.repeat(40)}\n`)
+
+    const pool = await scanPool(root, mainDir)
+    expect(pool[0]).toMatchObject({
+      from: 'master',
+      fromSha: 'd'.repeat(40),
+      fromBranch: '',
+    })
+
+    clearSlot(root, 'slot-0')
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'from'))).toBe(false)
+  })
+})
+
+describe('deferred setup', () => {
+  it('records one plugin name per line and reads it back through the pool', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    setDeferred(root, 'slot-0', ['npmInstall', 'build'])
+
+    expect(readFileSync(path.join(root, '.state', 'slot-0', 'deferred'), 'utf8'))
+      .toBe('npmInstall\nbuild\n')
+    expect((await scanPool(root, mainDir))[0]!.deferred).toEqual(['npmInstall', 'build'])
+  })
+
+  it('writes no file for an empty list, and clears one with clearDeferred', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    setDeferred(root, 'slot-0', [])
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'deferred'))).toBe(false)
+
+    setDeferred(root, 'slot-0', ['npmInstall'])
+    clearDeferred(root, 'slot-0')
+    expect(readDeferred(root, 'slot-0')).toEqual([])
+  })
+
+  it('drops the record with the claim when the slot is freed', async () => {
+    await addSlot('slot-0', 'ratoon/alpha')
+    setDeferred(root, 'slot-0', ['npmInstall'])
+
+    clearSlot(root, 'slot-0')
+    expect(readDeferred(root, 'slot-0')).toEqual([])
+  })
+})
+
 describe('claim', () => {
   it('is exclusive: the second attempt loses while the first is alive', () => {
-    expect(claim(root, 'slot-0', 'alpha')).toBe(true)
-    expect(claim(root, 'slot-0', 'beta')).toBe(false)
+    expect(claim(root, 'slot-0')).toBe(true)
+    expect(claim(root, 'slot-0')).toBe(false)
     expect(claimOn(root, 'slot-0')).toBe(process.pid)
   })
 
@@ -112,23 +188,25 @@ describe('claim', () => {
     mkdirSync(path.join(root, '.state', 'slot-0'), { recursive: true })
     writeFileSync(path.join(root, '.state', 'slot-0', 'busy'), String(dead))
 
-    expect(claim(root, 'slot-0', 'mine')).toBe(true)
+    expect(claim(root, 'slot-0')).toBe(true)
     expect(claimOn(root, 'slot-0')).toBe(process.pid)
   })
 
-  it('writes the task the slot is working on', () => {
-    claim(root, 'slot-0', 'alpha')
-    expect(readFileSync(path.join(root, '.state', 'slot-0', 'task'), 'utf8')).toBe('alpha')
+  it('writes only the claim — the task is the branch, not a file', () => {
+    claim(root, 'slot-0')
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'busy'))).toBe(true)
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'task'))).toBe(false)
   })
 
-  it('release keeps the task, clearTask frees the slot', () => {
-    claim(root, 'slot-0', 'alpha')
+  it('release keeps the recorded start point, clearSlot drops both', () => {
+    claim(root, 'slot-0')
+    setFrom(root, 'slot-0', 'master', 'a'.repeat(40))
     release(root, 'slot-0')
     expect(claimOn(root, 'slot-0')).toBe(0)
-    expect(existsSync(path.join(root, '.state', 'slot-0', 'task'))).toBe(true)
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'from'))).toBe(true)
 
-    clearTask(root, 'slot-0')
-    expect(existsSync(path.join(root, '.state', 'slot-0', 'task'))).toBe(false)
+    clearSlot(root, 'slot-0')
+    expect(existsSync(path.join(root, '.state', 'slot-0', 'from'))).toBe(false)
   })
 
   it('does not release a claim that belongs to another process', () => {

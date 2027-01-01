@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { exec, run } from './shell.ts'
 
@@ -41,6 +41,89 @@ export async function currentBranch(dir: string): Promise<string> {
     : ''
 }
 
+/** The whole message of HEAD — what a commit says now, before anything lands it. */
+export async function headMessage(dir: string): Promise<string> {
+  const result = await exec('git', [
+    '-C',
+    dir,
+    'log',
+    '-1',
+    '--format=%B',
+  ])
+  return result.status === 0
+    ? result.stdout.trim()
+    : ''
+}
+
+/**
+ * The branch a worktree is standing on, even while a rebase is stopped.
+ *
+ * `symbolic-ref` only answers for a checked-out branch: mid-rebase HEAD is detached at the commit
+ * being rebased onto. Git keeps the branch it came from in the rebase state, which is the only
+ * place that fact survives — a task with a branch name of its own would otherwise be unfindable
+ * exactly when `finish` is re-run. "" when the worktree is parked and no rebase is in flight.
+ */
+export async function branchAt(dir: string): Promise<string> {
+  const head = await currentBranch(dir)
+  if (head !== '')
+    return head
+
+  for (const backend of ['rebase-merge', 'rebase-apply']) {
+    const found = await exec('git', [
+      '-C',
+      dir,
+      'rev-parse',
+      '--git-path',
+      `${backend}/head-name`,
+    ])
+    if (found.status !== 0)
+      continue
+    // `--git-path` answers relative to `dir` for a repository whose git dir is `.git`
+    const file = found.stdout.trim()
+    let name = ''
+    try {
+      name = readFileSync(path.resolve(dir, file), 'utf8').trim()
+    }
+    catch {
+      continue
+    }
+    if (name.startsWith('refs/heads/'))
+      return name.slice('refs/heads/'.length)
+  }
+  return ''
+}
+
+/**
+ * How a branch name would resolve on checkout: `local`, `remote` (only a remote-tracking branch
+ * exists, and git creates the local one), or `''` when neither does.
+ *
+ * `refExists` cannot answer this: it asks `rev-parse`, which does not apply checkout's
+ * "remote branch of the same name" rule. A caller resuming a branch needs the same answer git
+ * will reach, or it refuses a branch git would happily check out.
+ */
+export async function branchSource(mainDir: string, name: string): Promise<'' | 'local' | 'remote'> {
+  if (await branchExists(mainDir, name))
+    return 'local'
+
+  const found = await exec('git', [
+    '-C',
+    mainDir,
+    'for-each-ref',
+    '--format=%(refname)',
+    `refs/remotes/*/${name}`,
+  ])
+  if (found.status !== 0)
+    return ''
+  const refs = found.stdout.split('\n').map(line => line.trim()).filter(Boolean)
+  if (refs.length > 1) {
+    const names = refs.map(ref => ref.slice('refs/remotes/'.length)).join(', ')
+    throw new Error(`branch ${name} exists on several remotes (${names}) — check it out by hand and delete the copy you do not want`)
+  }
+  return refs.length === 1
+    ? 'remote'
+    : ''
+}
+
 /**
  * The worktree that has `branch` checked out, or "" when none does. Git refuses to move a branch a
  * worktree is standing on, so this is asked before anything is squashed: failing later would undo
@@ -64,6 +147,14 @@ export async function checkedOutAt(mainDir: string, branch: string): Promise<str
       return where
   }
   return ''
+}
+
+/**
+ * One sentence for a branch another worktree stands on, naming where. Git will not move that
+ * ref, and every caller that stops here has already changed nothing.
+ */
+export function standingElsewhere(ref: string, where: string): string {
+  return `${ref} is checked out in another worktree (${where}) — git will not move it, nothing was landed`
 }
 
 /** Commit id for `ref`, or "" when it does not resolve. */
@@ -108,14 +199,14 @@ export async function isAncestor(repoDir: string, ancestor: string, descendant: 
   return result.status === 0
 }
 
-/** Detach a slot at `base` while keeping the worktree binding — this is what "parked" means. */
-export async function park(mainDir: string, slotDir: string, base: string): Promise<void> {
+/** Detach a slot at `at` while keeping the worktree binding — this is what "parked" means. */
+export async function park(mainDir: string, slotDir: string, at: string): Promise<void> {
   await run('git', [
     '-C',
     slotDir,
     'checkout',
     '--detach',
-    base,
+    at,
   ], { cwd: mainDir })
 }
 
@@ -221,16 +312,16 @@ export async function squashCommits(repoDir: string, from: string, message: stri
 }
 
 /**
- * Force-deletes `branch`, but only when it still points at the same commit as `base`.
- * Setup/finish rollbacks run before any user commit, so "unchanged from base" is the proof
- * that nothing is being thrown away.
+ * Force-deletes `branch`, but only when it still points at the same commit as `at`.
+ * Setup/finish rollbacks run before any user commit, so "unchanged from the start point" is the
+ * proof that nothing is being thrown away.
  */
-export async function deleteBranchIfUnchanged(mainDir: string, branch: string, base: string): Promise<boolean> {
-  const [branchRev, baseRev] = await Promise.all([
+export async function deleteBranchIfUnchanged(mainDir: string, branch: string, at: string): Promise<boolean> {
+  const [branchRev, atRev] = await Promise.all([
     revOf(mainDir, branch),
-    revOf(mainDir, base),
+    revOf(mainDir, at),
   ])
-  if (!branchRev || !baseRev || branchRev !== baseRev)
+  if (!branchRev || !atRev || branchRev !== atRev)
     return false
   const result = await exec('git', ['-C', mainDir, 'branch', '-D', branch])
   return result.status === 0

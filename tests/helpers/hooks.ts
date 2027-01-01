@@ -40,6 +40,32 @@ export const INSTALL = `import { npmInstall } from './plugins/npm-install.ts'
 export default [npmInstall()]
 `
 
+/**
+ * One deferrable plugin and one that is not: `start --defer-setup` runs `notes` and records
+ * `install` for `ratoon setup`. `install` throws while `<pool>/fail-install` exists, so a test can
+ * freeze it between the two commands.
+ */
+export const DEFERRED = `import { appendFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
+
+const mark = (rootDir, label) =>
+  appendFileSync(path.join(rootDir, 'stages.log'), label + String.fromCharCode(10))
+
+export default [
+  {
+    name: 'install',
+    deferrable: true,
+    onStart({ rootDir }) {
+      if (existsSync(path.join(rootDir, 'fail-install')))
+        throw new Error('install boom')
+      console.log('installing dependencies')
+      mark(rootDir, 'install')
+    },
+  },
+  { name: 'notes', onStart({ rootDir }) { mark(rootDir, 'notes') } },
+]
+`
+
 /** The real `taskNotes` starter plugin — notes under `.state/`, never in the worktree. */
 export const TASK_FILE = `import { taskNotes } from './plugins/task-notes.ts'
 

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { statePath } from './shared.ts'
 
-export type TaskNotesContext = Pick<HookContext, 'task' | 'branch' | 'slotDir' | 'rootDir' | 'base'>
+export type TaskNotesContext = Pick<HookContext, 'task' | 'branch' | 'slotDir' | 'rootDir' | 'from'>
 
 export interface TaskNotesOptions {
   /** Filename under `<root>/.state/<slot>/`. Default `TASK.md`. */
@@ -26,7 +26,7 @@ function defaultTemplate(ctx: TaskNotesContext): string {
     'commit in this slot only · finish only after approval',
     '',
     `- slot: ${ctx.slotDir}`,
-    `- base: ${ctx.base}`,
+    `- from: ${ctx.from}`,
     '',
     '## Goal',
     '(one line: what this task is for)',
@@ -42,7 +42,7 @@ function defaultTemplate(ctx: TaskNotesContext): string {
 
 /**
  * Written at `start` and left in place when a task ends — a paused `finish` or an `abandon` is
- * exactly when someone needs to read what was in progress. `clearTask` keeps the file; the next
+ * exactly when someone needs to read what was in progress. `clearSlot` keeps the file; the next
  * task in that slot overwrites it, so it describes the current task only, not history.
  *
  * Add `taskNotes()` to `.ratoon/hooks.ts` to turn it on; it also adds `ratoon task list`, which

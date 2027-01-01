@@ -30,9 +30,9 @@ function facts(overrides: Partial<HookFacts> = {}): HookFacts {
     rootDir: root,
     mainDir,
     slotDir,
-    branch: 'feature/demo',
+    branch: 'ratoon/demo',
     task: 'demo',
-    base: 'master',
+    from: 'master',
     ...overrides,
   }
 }
@@ -178,22 +178,92 @@ export default [{
     await expect(runner.run('onStart')).rejects.toThrow(/plugin "exploder" failed in onStart/)
     expect(existsSync(path.join(root, 'should-not-run'))).toBe(false)
   })
+
+  it('refuses to run a hook when the slot directory cannot be entered', async () => {
+    write(MARKER)
+    const runner = await loadHooks(facts())
+    rmSync(slotDir, { recursive: true, force: true })
+
+    await expect(runner.run('onStart')).rejects.toThrow(/cannot enter slot/)
+    expect(existsSync(path.join(root, 'stages.log'))).toBe(false)
+  })
+})
+
+describe('deferral', () => {
+  const DEFERRABLE = `import { appendFileSync } from 'node:fs'
+import path from 'node:path'
+
+const mark = (rootDir, label) =>
+  appendFileSync(path.join(rootDir, 'stages.log'), label + String.fromCharCode(10))
+
+export default [
+  { name: 'install', deferrable: true, onStart({ rootDir }) { mark(rootDir, 'install') } },
+  { name: 'notes', onStart({ rootDir }) { mark(rootDir, 'notes') } },
+  { name: 'deferrable-without-start', deferrable: true, onFinish() {} },
+]
+`
+
+  it('lists what a start may leave for later, and every onStart it could owe', async () => {
+    write(DEFERRABLE)
+    const runner = await loadHooks(facts())
+
+    expect(runner.onStartNames).toEqual(['install', 'notes'])
+    // a deferrable plugin with no onStart has nothing to defer
+    expect(runner.deferrable).toEqual(['install'])
+  })
+
+  it('has nothing to defer when the hooks file is missing', async () => {
+    const runner = await loadHooks(facts())
+
+    expect(runner.onStartNames).toEqual([])
+    expect(runner.deferrable).toEqual([])
+  })
+
+  it('skips the named plugins and keeps array order for the rest', async () => {
+    write(DEFERRABLE)
+    const runner = await loadHooks(facts())
+
+    expect(await runner.run('onStart', {
+      skip: ['install'],
+    })).toEqual(['notes'])
+    expect(stageLog()).toEqual(['notes'])
+  })
+
+  it('runs only the named plugins', async () => {
+    write(DEFERRABLE)
+    const runner = await loadHooks(facts())
+
+    expect(await runner.run('onStart', {
+      only: ['notes'],
+    })).toEqual(['notes'])
+    expect(stageLog()).toEqual(['notes'])
+  })
+
+  it('runs nothing when only names no declared plugin', async () => {
+    write(DEFERRABLE)
+    const runner = await loadHooks(facts())
+
+    expect(await runner.run('onStart', {
+      only: ['gone'],
+    })).toEqual([])
+    expect(() => stageLog()).toThrow()
+  })
 })
 
 describe('the context', () => {
   it('carries exactly the six facts, and nothing that could do work for the hook', async () => {
     write(SPY)
     const runner = await loadHooks(facts({
-      branch: 'feature/abc',
+      branch: 'ratoon/abc',
       task: 'abc',
-      base: 'trunk',
+      from: 'trunk',
     }))
     await runner.run('onStart')
 
     const seen = JSON.parse(readFileSync(path.join(root, 'spy.json'), 'utf8'))
     expect(seen.keys).toEqual([
-      'base',
       'branch',
+      'from',
       'mainDir',
       'rootDir',
       'slotDir',
@@ -203,9 +273,9 @@ describe('the context', () => {
       rootDir: root,
       mainDir,
       slotDir,
-      branch: 'feature/abc',
+      branch: 'ratoon/abc',
       task: 'abc',
-      base: 'trunk',
+      from: 'trunk',
     })
   })
 

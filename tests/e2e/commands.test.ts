@@ -134,7 +134,7 @@ export default [taskNotes({ file: 'NOTES.md' })]
   it('keeps the engine\'s option-order rule in front of plugin commands', async () => {
     const r = await notesFixture()
 
-    const out = await ratoon(['--base', 'master', 'task', 'list'], { cwd: r.repo })
+    const out = await ratoon(['--from', 'master', 'task', 'list'], { cwd: r.repo })
     expect(out.status).toBe(1)
     expect(out.stderr).toContain('goes after the command')
   })

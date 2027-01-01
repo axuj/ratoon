@@ -11,14 +11,27 @@ The name is the agronomic one: after a harvest the *ratoon* (regrowth) springs f
 system, which is exactly what a slot does.
 
 ```
-ratoon start <task>                 claim a slot, create the branch, run the hooks
-ratoon start <task> --base <ref>    start from another task's commit, not the base branch
+ratoon start <task>                 claim a slot, create ratoon/<task>, run the hooks
+ratoon start <branch>               a name with a slash is the branch itself, e.g. t3/abc
+ratoon start <task> --from <ref>    start at a commit, recorded as a stack finish will ask about
+ratoon start <task> --from <ref> --no-stack
+                                    start at a commit, nothing recorded — for tools
+ratoon start <task> --json          one JSON object on stdout, for a tool binding the slot
+ratoon start <task> --defer-setup   take the slot now, leave the install for `ratoon setup`
+ratoon setup --path <slotDir>       run that deferred setup, from anywhere (or run it in the slot)
 ratoon finish <task> -m <title>     squash the task into one commit, park the slot
 ratoon finish <task> --into <branch> land on another branch, leaving the main worktree alone
 ratoon abandon <task>               throw the work away, keep the slot
+ratoon abandon --path <slotDir>     the same, locating the slot by its directory or branch
+ratoon abandon <task> --keep-branch park it but keep the branch, so it can come back
+ratoon start <task> --resume        put that branch back into a slot (--path to insist on the directory)
+ratoon status --path <slotDir>      is this directory still a slot of this pool, and what does it owe?
 ratoon list                         show the pool
 ratoon init                         optional: generate the hook toolbox
 ```
+
+`<task>` is a bare name and gets the prefix; a name with a slash is the branch as it stands. Both
+forms work on `start`, `finish` and `abandon` — the branch is the handle, the task is its label.
 
 ## Why
 
@@ -72,6 +85,14 @@ cold slot and skips a warm one, and `copyLocalFiles({ files })` carries machine-
 project ignores (`.env.local`, `android/local.properties`) into every slot. `types.ts` is the hook
 contract; `ratoon <command> --help` is the reference for flags.
 
+`npmInstall()` is also the one plugin that declares itself `deferrable`. A caller that wants the
+install to be its own visible step — an editor showing a setup panel, say — runs
+`ratoon start <task> --defer-setup`, takes the slot, and then runs `ratoon setup --path <slotDir>`
+(or runs `ratoon setup` with the slot as cwd). Everything else the hooks file does still runs
+during `start`; the names left over are recorded next to the slot, `start --json` and `status --json`
+report them as `deferred`, and `finish` refuses until `ratoon setup` succeeds. A plain `start` never
+defers anything.
+
 It also gives those files an editor project of their own — `.ratoon/tsconfig.json` and a private
 `.ratoon/package.json` — because a project tsconfig does not collect dot-directories, so an editor
 would otherwise open the hooks in an inferred project without `node:fs`. The config names
@@ -91,8 +112,12 @@ stays clean. To version the toolbox instead, force the files in
 Every command also works from inside the repository or a slot — `ratoon list` in `your-repo/src`
 finds the pool — so there is no need to `cd` back out to see it.
 
-Task names are kebab-case (`add-banner`): the name *is* the branch (`feature/add-banner`), so it is
-validated before any git command runs instead of failing inside git afterwards.
+A bare task name is kebab-case (`add-banner`): it becomes the branch `<prefix><name>` (`ratoon/add-banner`
+by default) and is validated before any git command runs instead of failing inside git afterwards. A
+name with a slash is a branch and is taken as it stands (`t3/abc`), so a tool can bring its own
+naming; git is the authority on whether that ref name is valid. The prefix is `--branch-prefix`
+(default `ratoon/`) on every command that resolves a name — `--branch-prefix feature/` keeps the
+old `feature/` habit.
 
 By default the pool lives outside the project, one directory per repository under a single base:
 `$XDG_DATA_HOME/ratoon/pools`, or `~/.local/share/ratoon/pools` when that variable is unset — the
@@ -115,7 +140,7 @@ your-repo/
 
 <base>/d/code/your-repo/
 ├─ slot-0/ …            # worktrees, created by the first `start`
-└─ .state/<slot>/       # claims, install fingerprints
+└─ .state/<slot>/       # claims, start record, deferred setup, install fingerprints
 ```
 
 One repository, one pool — every command finds it through git, from the repository, a subdirectory
@@ -161,8 +186,8 @@ alike), the status labels and the summary — and each column appends one cell. 
 needs no dependency on ratoon's own packages and cannot drift from the engine's table.
 
 Commands are discovered by loading `.ratoon/hooks.ts` and `<pool>/hooks.ts`. The engine does that
-only for `--help`, an unknown command, or a name the plugins own; `start`, `finish`, `abandon`,
-`list` and `init` never load hooks for discovery. Help and usage errors do, so keep side effects
+only for `--help`, an unknown command, or a name the plugins own; `start`, `setup`, `finish`,
+`abandon`, `status`, `list` and `init` never load hooks for discovery. Help and usage errors do, so keep side effects
 out of a hooks file's top level and put them in a command's `run`. A name already used by the
 engine or an earlier plugin is skipped with a line on stderr, and a hooks file that fails to load
 costs only its own commands — never the built-in ones.
@@ -175,7 +200,7 @@ two:
 ```
 $ ratoon finish add-banner -m "feat(ui): add the banner"
 
-[3/4] landing feature/add-banner on master
+[3/4] landing ratoon/add-banner on master
 
   commit  : feat(ui): add the banner
   squashed: 3 draft commits
@@ -206,8 +231,7 @@ that name.
 
 That is what makes a second long-lived line workable. `main` keeps shipping, `v2` keeps growing, and
 a task lands on either without moving the main worktree between them — no stashing, no switching
-back and forth, no second checkout to babysit. `--base` is the opposite direction (where a task
-*starts*), and only `start` has it.
+back and forth, no second checkout to babysit.
 
 Two limits come from git, not from ratoon:
 
@@ -219,17 +243,32 @@ Two limits come from git, not from ratoon:
 
 ## Stacking one task on another
 
-`--base` starts a task at another task's commit instead of the base branch:
+`--from` starts a task at another task's commit instead of the base branch, and records it as a
+stack:
 
 ```bash
-ratoon start review --base feature/add-banner   # review starts where add-banner got to
+ratoon start review --from ratoon/add-banner   # review starts where add-banner got to
 ```
 
 It is a copy of that work in a new slot, not a link — the new branch carries the other task's
-drafts. `finish` makes you choose what the landing commit owns: `--skip-base` lands only this
-task's changes, `--include-base` lands the base snapshot and the task as one commit. The choice is
-required and never inferred. `--base` needs a committed checkpoint: uncommitted work in the other
+drafts. `finish` makes you choose what the landing commit owns: `--skip-stack` lands only this
+task's changes, `--include-stack` lands the start point and the task as one commit. The choice is
+required and never inferred. `--from` needs a committed checkpoint: uncommitted work in the other
 slot is invisible, and the flag only says where a branch *starts*.
+
+A tool that resolved its own start point does not want that question, so `--no-stack` records
+nothing:
+
+```bash
+ratoon start t3-ab12cd34 --from 1e57bd1 --no-stack   # cut there, nothing to answer at finish
+```
+
+## Driving it from a script
+
+`start --json` prints one object on stdout and nothing else; the human log goes to stderr, and a
+failed start leaves stdout empty. `abandon` also takes a slot path or a branch instead of a task
+name, and `status --path` answers whether a directory is still a slot of this pool. Fields, exit
+codes and the create/park/resume sequence are in [docs/scripting.md](docs/scripting.md).
 
 ## Development
 

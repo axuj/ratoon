@@ -31,6 +31,18 @@ export interface ExecResult {
   stderr: string
 }
 
+/**
+ * Set by the one command whose stdout is a machine-readable document (`start --json`). `run()`
+ * normally inherits stdio, and git writes some of its progress to stdout (`worktree add` ends with
+ * `HEAD is now at …`); inheriting would put that text in front of the answer. `exec()` already
+ * captures both streams, so this only changes `run()`.
+ */
+let captureRunOutput = false
+
+export function captureRuns(): void {
+  captureRunOutput = true
+}
+
 function build(opts: RunOptions): CommandBuilder {
   let builder = new CommandBuilder()
   if (opts.cwd !== undefined)
@@ -56,13 +68,14 @@ export async function run(
   opts: RunOptions = {},
 ): Promise<void> {
   const builder = build(opts).command([cmd, ...args])
-  const result = await (opts.quiet
+  const captured = opts.quiet === true || captureRunOutput
+  const result = await (captured
     ? builder.quiet()
     : builder).noThrow()
   if (result.code === 0)
     return
   // quiet already swallowed the output — put it back into the message instead
-  const tail = opts.quiet
+  const tail = captured
     ? `\n${result.stdout}${result.stderr}`.trimEnd()
     : ''
   throw new Error(`command failed (${result.code}): ${describe(cmd, args, opts)}${tail}`)

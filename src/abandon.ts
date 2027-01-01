@@ -1,15 +1,25 @@
-import type { BranchOptions } from './cli.ts'
+import type { AbandonOptions } from './cli.ts'
+import type { PoolSlot } from './state.ts'
 import { existsSync } from 'node:fs'
-import { PausedError } from './errors.ts'
+import path from 'node:path'
+import { NotMineError, PausedError, wrapError } from './errors.ts'
 import { branchExists, currentBranch, park, pruneWorktrees, rebaseInProgress, revOf } from './git.ts'
-import { layoutOf, resolveBaseRef } from './layout.ts'
+import { layoutOf, resolveStartRef } from './layout.ts'
 import { exec, run } from './shell.ts'
-import { claim, claimOn, clearTask, release, scanPool, slotForTask } from './state.ts'
+import { branchNamed, claim, claimOn, clearForResume, clearFrom, clearSlot, release, scanPool, slotForPath, taskOf } from './state.ts'
 
-function message(err: unknown): string {
-  return err instanceof Error
-    ? err.message
-    : String(err)
+/**
+ * What `abandon` freed, for a caller that asked with a locator rather than a task name. A no-op on
+ * an already-free slot still names the slot: the answer to "did you let go of this directory" is
+ * yes, and it is the same directory it was given.
+ */
+export interface AbandonResult {
+  slot: string | null
+  path: string | null
+  task: string | null
+  branch: string | null
+  /** the ref was kept (`--keep-branch`), so `start --resume` can bring it back */
+  keptBranch: boolean
 }
 
 /**
@@ -17,13 +27,13 @@ function message(err: unknown): string {
  * the one command that brings them back. Older ones are collapsed into a count — a discard list is
  * a receipt, not a history.
  */
-async function discardSummary(mainDir: string, base: string, branch: string): Promise<string> {
+async function discardSummary(mainDir: string, baseBranch: string, branch: string): Promise<string> {
   const counted = await exec('git', [
     '-C',
     mainDir,
     'rev-list',
     '--count',
-    `${base}..${branch}`,
+    `${baseBranch}..${branch}`,
   ])
   const total = Number(counted.stdout.trim())
   if (counted.status !== 0 || !Number.isFinite(total) || total === 0)
@@ -36,7 +46,7 @@ async function discardSummary(mainDir: string, base: string, branch: string): Pr
     '-n',
     '5',
     '--format=%s',
-    `${base}..${branch}`,
+    `${baseBranch}..${branch}`,
   ])
   const subjects = logged.stdout.split('\n').map(line => line.trim()).filter(Boolean)
   const more = total > subjects.length
@@ -53,28 +63,100 @@ async function discardSummary(mainDir: string, base: string, branch: string): Pr
     : 'they stay'} in the reflog)${listed}`
 }
 
-export async function runAbandon(opts: BranchOptions, task: string): Promise<void> {
+/**
+ * A slot is a `slot-N` directory, but callers do not know that name — they have the path `start`
+ * printed or the branch it created. Both are locators: the pool is what maps them back to a slot,
+ * so a path is never parsed and a name is never guessed.
+ */
+type Selection
+  = | { kind: 'target', branch: string, slot: PoolSlot | undefined }
+    | { kind: 'free', dir: string }
+
+/** The branch is the slot's identity: a slot with no branch checked out has nothing to abandon. */
+function selectionOf(slot: PoolSlot): Selection {
+  return slot.branch !== ''
+    ? { kind: 'target', branch: slot.branch, slot }
+    : { kind: 'free', dir: slot.dir }
+}
+
+async function selectionFrom(
+  pool: PoolSlot[],
+  opts: AbandonOptions,
+  name: string | undefined,
+  mainDir: string,
+): Promise<Selection> {
+  if (opts.path !== undefined) {
+    const slot = slotForPath(pool, opts.path)
+    // exit 3: the path is not a slot of this pool, so there is nothing to let go of here
+    if (!slot)
+      throw new NotMineError(`no slot at ${opts.path}`)
+    return selectionOf(slot)
+  }
+  if (opts.branch !== undefined) {
+    const wanted = opts.branch.replace(/^refs\/heads\//, '')
+    const slot = pool.find(s => s.branch === wanted)
+    if (slot)
+      return selectionOf(slot)
+    // No slot is standing on it, but the branch itself (or a parked slot's kept record) may still
+    // exist: abandoning it is the same branch-only cleanup as `abandon <task>`.
+    if (await branchExists(mainDir, wanted) || pool.some(s => s.branch === '' && s.fromBranch === wanted))
+      return { kind: 'target', branch: wanted, slot: undefined }
+    throw new NotMineError(`no slot on branch ${opts.branch}`)
+  }
+  // An exact branch wins; a bare name means the branch `start` would have made for it. Nothing is
+  // looked up in the pool first: the branch may outlive its slot, and that is still ours to drop.
+  const branch = await branchNamed(mainDir, name ?? '', opts.branchPrefix)
+  return {
+    kind: 'target',
+    branch,
+    slot: pool.find(s => s.branch === branch),
+  }
+}
+
+export async function runAbandon(opts: AbandonOptions, task?: string): Promise<AbandonResult> {
   const layout = await layoutOf()
-  // abandon never names a base; it parks at the branch start would have cut from.
-  const base = await resolveBaseRef(undefined, layout.mainDir)
-  const branch = `${opts.branchPrefix}${task}`
+  // abandon never names a start point; it parks at the default branch (master, then main).
+  const baseBranch = await resolveStartRef(undefined, layout.mainDir)
   const { root, mainDir } = layout
+  const keepBranch = opts.keepBranch === true
 
   try {
     const pool = await scanPool(root, mainDir)
-    const slot = slotForTask(pool, task, branch)
+    const selection = await selectionFrom(pool, opts, task, mainDir)
+    // Re-running is normal on the caller's side (a retry, or a delete that happens twice): a free
+    // slot has nothing left to discard, which is a no-op, not a failure.
+    if (selection.kind === 'free') {
+      console.log(`\nNothing to abandon — slot ${selection.dir} is free.\n`)
+      return {
+        slot: selection.dir,
+        path: path.join(root, selection.dir),
+        task: null,
+        branch: null,
+        keptBranch: false,
+      }
+    }
+    const { branch, slot } = selection
+    // What a person reads: the branch with its prefix off, or the branch itself when it has none.
+    const name = taskOf(branch, opts.branchPrefix)
     const hasBranch = await branchExists(mainDir, branch)
     const hasWorktree = slot !== undefined && existsSync(slot.path)
 
     // Re-running is normal (an agent retries blindly), so say so and touch nothing rather than
     // walking through three steps that would all be no-ops.
     if (!hasBranch && !slot) {
-      console.log(`\nNothing to abandon — ${branch} does not exist and no slot is working on ${task}.\n`)
-      return
+      clearKeptRecords(root, pool, branch)
+      console.log(`\nNothing to abandon — ${branch} does not exist and no slot is working on ${name}.\n`)
+      return {
+        slot: null,
+        path: null,
+        task: name,
+        branch,
+        keptBranch: false,
+      }
     }
 
     // A slot mid-discard is not a slot anyone else may touch either.
-    if (slot && !claim(root, slot.dir, task)) {
+    if (slot && !claim(root, slot.dir)) {
       const holder = claimOn(root, slot.dir)
       throw new PausedError(
         `slot ${slot.dir} is busy (${holder
@@ -85,15 +167,17 @@ export async function runAbandon(opts: BranchOptions, task: string): Promise<voi
     }
 
     try {
-      await discard({
-        task,
+      return await discard({
+        task: name,
         branch,
-        base,
+        baseBranch,
         root,
         mainDir,
+        pool,
         slot,
         hasBranch,
         hasWorktree,
+        keepBranch,
       })
     }
     finally {
@@ -102,38 +186,61 @@ export async function runAbandon(opts: BranchOptions, task: string): Promise<voi
     }
   }
   catch (err) {
-    throw err instanceof PausedError
-      ? new PausedError(`abandon failed: ${message(err)}`)
-      : new Error(`abandon failed: ${message(err)}`)
+    // the wrapper must not turn a pause (2) or "not mine" (3) into a plain failure
+    throw wrapError('abandon failed', err)
   }
 }
 
 interface DiscardContext {
   task: string
   branch: string
-  base: string
+  baseBranch: string
   root: string
   mainDir: string
+  pool: PoolSlot[]
   slot: { dir: string, path: string } | undefined
   hasBranch: boolean
   hasWorktree: boolean
+  keepBranch: boolean
 }
 
-async function discard(ctx: DiscardContext): Promise<void> {
-  const { task, branch, base, root, mainDir, slot, hasBranch, hasWorktree } = ctx
+/** Drop kept-branch start points in parked slots that name `branch`. */
+function clearKeptRecords(root: string, pool: PoolSlot[], branch: string): void {
+  for (const slot of pool) {
+    if (slot.branch === '' && slot.fromBranch === branch)
+      clearFrom(root, slot.dir)
+  }
+}
+
+async function discard(ctx: DiscardContext): Promise<AbandonResult> {
+  const { task, branch, baseBranch, root, mainDir, pool, slot, hasBranch, hasWorktree, keepBranch } = ctx
 
   // No worktree holds this task any more (its directory was deleted, or a finished slot was
   // cleaned up by hand). The branch is the task's only remaining trace, so dropping it is the job.
   if (!slot) {
-    console.log(`\n[1/2] no slot is working on ${task} — dropping the branch anyway\n`)
-    await printDiscard(mainDir, base, branch)
-    console.log(`\n[2/2] pruning the leftover binding, then deleting ${branch}\n`)
+    console.log(`\n[1/2] no slot is working on ${task} — ${keepBranch
+      ? `keeping ${branch} anyway`
+      : 'dropping the branch anyway'}\n`)
+    if (!keepBranch)
+      await printDiscard(mainDir, baseBranch, branch)
+    console.log(`\n[2/2] pruning the leftover binding, then ${keepBranch
+      ? `leaving ${branch} alone`
+      : `deleting ${branch}`}\n`)
     // a binding whose directory is gone still "checks out" the branch, and git refuses to delete
     // a branch a worktree has checked out — clear the residue first
     await pruneWorktrees(mainDir)
-    await deleteBranch(mainDir, branch)
-    console.log('\nDone. Base untouched.\n')
-    return
+    if (!keepBranch) {
+      await deleteBranch(mainDir, branch)
+      clearKeptRecords(root, pool, branch)
+    }
+    console.log('\nDone. Base branch untouched.\n')
+    return {
+      slot: null,
+      path: null,
+      task,
+      branch,
+      keptBranch: keepBranch,
+    }
   }
 
   const worktreeDir = slot.path
@@ -155,8 +262,15 @@ async function discard(ctx: DiscardContext): Promise<void> {
   if (head && head !== branch)
     throw new Error(`slot ${slot.dir} is on branch ${head}, not ${branch} — nothing was changed`)
 
-  if (hasBranch)
-    await printDiscard(mainDir, base, branch)
+  if (hasBranch) {
+    if (keepBranch) {
+      const tip = await revOf(mainDir, branch)
+      console.log(`keeping ${branch} at ${tip.slice(0, 7)} — the slot is parked, the branch is not touched\n`)
+    }
+    else {
+      await printDiscard(mainDir, baseBranch, branch)
+    }
+  }
 
   if (hasWorktree) {
     const status = await exec('git', [
@@ -178,24 +292,40 @@ async function discard(ctx: DiscardContext): Promise<void> {
     }
   }
 
-  console.log(`\n[2/3] parking slot ${slot.dir} (detached at ${base}, worktree binding kept)\n`)
+  console.log(`\n[2/3] parking slot ${slot.dir} (detached at ${baseBranch}, worktree binding kept)\n`)
   if (hasWorktree)
-    await park(mainDir, worktreeDir, base)
+    await park(mainDir, worktreeDir, baseBranch)
   else
     await pruneWorktrees(mainDir) // the directory is gone; git would still refuse to delete its branch
 
-  console.log(`\n[3/3] freeing ${slot.dir} and deleting ${branch}\n`)
-  if (hasBranch)
-    await deleteBranch(mainDir, branch)
+  console.log(`\n[3/3] freeing ${slot.dir} and ${keepBranch
+    ? `keeping ${branch}`
+    : `deleting ${branch}`}\n`)
+  if (!keepBranch) {
+    if (hasBranch)
+      await deleteBranch(mainDir, branch)
+    clearKeptRecords(root, pool, branch)
+  }
 
-  // The slot is free once nothing is left of the task: no branch, no parked checkout, no state.
-  clearTask(root, slot.dir)
+  // `--keep-branch` leaves the branch and its recorded start point for `start --resume`; every
+  // other abandon clears everything the slot held.
+  if (keepBranch && hasBranch)
+    clearForResume(root, slot.dir)
+  else
+    clearSlot(root, slot.dir)
 
-  console.log('\nDone. Work discarded, base untouched, dependencies kept.\n')
+  console.log('\nDone. Work discarded, base branch untouched, dependencies kept.\n')
+  return {
+    slot: slot.dir,
+    path: worktreeDir,
+    task,
+    branch,
+    keptBranch: keepBranch && hasBranch,
+  }
 }
 
-async function printDiscard(mainDir: string, base: string, branch: string): Promise<void> {
-  const summary = await discardSummary(mainDir, base, branch)
+async function printDiscard(mainDir: string, baseBranch: string, branch: string): Promise<void> {
+  const summary = await discardSummary(mainDir, baseBranch, branch)
   const tip = await revOf(mainDir, branch)
   if (summary)
     console.log(`${summary}\n  recover: git branch ${branch}-rescued ${tip}\n`)
